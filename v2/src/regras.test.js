@@ -79,3 +79,23 @@ describe('textos', () => {
     expect(iniciais('Mirlane Mendes')).toBe('MM');
   });
 });
+
+import { SITUACAO, corFiltro } from './regras.js';
+describe('paleta de prazo', () => {
+  const lum = (hex) => { const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+  const contraste = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  it('toda situação tem selo, tom forte e barra', () => {
+    Object.entries(SITUACAO).forEach(([k, s]) => { ['rotulo', 'bg', 'fg', 'forte', 'forteTx', 'barra'].forEach((c) => expect(s[c], k + '.' + c).toBeTruthy()); });
+  });
+  it('texto legível (WCAG AA 4,5:1) no selo e no botão selecionado', () => {
+    Object.entries(SITUACAO).forEach(([k, s]) => {
+      expect(contraste(s.fg, s.bg), 'selo ' + k).toBeGreaterThanOrEqual(4.5);
+      expect(contraste(s.forteTx, s.forte), 'botão ' + k).toBeGreaterThanOrEqual(4.5);
+    });
+  });
+  it('SEI expirado tem cor própria (vermelho-escuro), diferente do SEI aberto', () => {
+    expect(SITUACAO.xv.forte).toBe('#B21A1A');
+    expect(SITUACAO.xv.forte).not.toBe(SITUACAO.x.forte);
+    expect(corFiltro('xv').bg).toBe('#FDE0DB'); // botão não selecionado fica claro
+  });
+});

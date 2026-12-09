@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { acionar, irPara } from './ponte.js';
-import { ETAPAS, dataBR, distintos, filtrar, prazoDaROI, servidor, SITUACAO, texto } from './regras.js';
+import { ETAPAS, corFiltro, dataBR, distintos, filtrar, prazoDaROI, servidor, SITUACAO, texto } from './regras.js';
 import { Selo } from './Selo.jsx';
 
 const PARECERES = ['Ratifica a concessao com indicativo de revisao', 'Ratifica o indeferimento', 'Nao ratifica a concessao', 'Nao ratifica o indeferimento'];
@@ -56,10 +56,16 @@ export default function Lista({ filtroInicial }) {
       </div>
 
       <div className="gv-chips" role="group" aria-label="Filtrar por situação">
-        {CHIPS.map(([k, nome]) => (
-          <button type="button" key={k} className="gv-chip" aria-pressed={(f.situacao || 'todas') === k}
-            onClick={() => setF(Object.assign({}, f, { situacao: k }))}>{nome}<span>{contagem[k]}</span></button>
-        ))}
+        {CHIPS.map(([k, nome]) => {
+          const c = corFiltro(k);
+          return (
+            <button type="button" key={k} className="gv-chip" aria-pressed={(f.situacao || 'todas') === k}
+              style={{ '--c-bg': c.bg, '--c-fg': c.fg, '--c-forte': c.forte, '--c-forte-tx': c.forteTx }}
+              onClick={() => setF(Object.assign({}, f, { situacao: k }))}>
+              {k !== 'todas' && <i aria-hidden="true" />}{nome}<span>{contagem[k]}</span>
+            </button>
+          );
+        })}
       </div>
 
       <div className="gv-filtros">
@@ -119,6 +125,7 @@ export default function Lista({ filtroInicial }) {
                         <ul role="menu">
                           <li><button type="button" role="menuitem" onClick={() => irPara('detail', r.id)}>Abrir detalhe</button></li>
                           <li><button type="button" role="menuitem" onClick={() => irPara('notificacao', r.id)}>Gerar notificação</button></li>
+                          <li><button type="button" role="menuitem" onClick={() => irPara('documentos', r.id)}>Análise e documentos</button></li>
                         </ul>
                       )}
                     </div>

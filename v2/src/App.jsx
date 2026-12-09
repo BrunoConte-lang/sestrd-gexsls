@@ -4,16 +4,18 @@ import Login from './Login.jsx';
 import Casca from './Casca.jsx';
 import Painel from './Painel.jsx';
 import Lista from './Lista.jsx';
+import Documentos from './Documentos.jsx';
 
 export default function App() {
-  const [tela, setTela] = useState('painel');      // 'painel' | 'lista' | 'legado'
+  const [tela, setTela] = useState('painel');      // 'painel' | 'lista' | 'documentos' | 'legado'
+  const [docRoi, setDocRoi] = useState(null);
   const [, redesenhar] = useReducer((n) => n + 1, 0);
   const [filtroLista, setFiltroLista] = useState({ situacao: 'todas' });
   const pronto = legadoPronto();
 
   useEffect(() => {
     if (!pronto) return undefined;
-    instalarPonte(setTela);
+    instalarPonte(setTela, (id) => { setDocRoi(id); setTela('documentos'); });
     return assinar(redesenhar);
   }, [pronto]);
 
@@ -38,6 +40,7 @@ export default function App() {
     <Casca tela={tela} titulo={tela === 'legado' ? telaLegadaTitulo() : ''} abrirLista={abrirLista} filtroLista={filtroLista}>
       {tela === 'painel' && <Painel abrirLista={abrirLista} />}
       {tela === 'lista' && <Lista filtroInicial={filtroLista} />}
+      {tela === 'documentos' && <Documentos key={docRoi || 'avulso'} roiId={docRoi} />}
       <section className="gv-legado" hidden={tela !== 'legado'} aria-label={telaLegadaTitulo()}>
         <div className="gv-topo">
           <div>

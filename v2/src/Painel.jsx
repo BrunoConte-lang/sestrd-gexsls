@@ -1,6 +1,6 @@
 import React from 'react';
 import { acionar, irPara } from './ponte.js';
-import { exigeAcao, filaPorEtapa, indicadores, prazoDaROI, servidor, texto } from './regras.js';
+import { corFiltro, exigeAcao, filaPorEtapa, indicadores, prazoDaROI, servidor, SITUACAO, texto } from './regras.js';
 import { Selo } from './Selo.jsx';
 
 function hojeExtenso() {
@@ -15,14 +15,15 @@ export default function Painel({ abrirLista }) {
   const criticas = exigeAcao(rois, cor, ordenar);
   const fila = filaPorEtapa(rois);
 
+  // cada card na cor característica da sua situação (paleta única de regras.js)
   const kpis = [
-    { rot: 'ROIs ativas', val: k.ativas, sub: k.total + ' no total', cor: '#1351B4', ir: () => abrirLista({}) },
-    { rot: 'No prazo', val: k.noPrazo, sub: 'dentro do prazo', cor: '#168821', ir: () => abrirLista({ situacao: 'v' }) },
-    { rot: 'Atenção', val: k.atencao, sub: 'vence em até 1 dia', cor: '#FFCD07', ir: () => abrirLista({ situacao: 'a' }) },
-    { rot: 'Abrir SEI', val: k.abrirSEI, sub: 'prazo da ARO vencido', cor: '#E52207', ir: () => abrirLista({ situacao: 'r' }) },
-    { rot: 'SEI aberto', val: k.seiAberto, sub: k.seiExpirado + ' com prazo expirado', cor: '#5B2D8E', ir: () => abrirLista({ situacao: 'sei' }) },
-    { rot: 'Não ratifica a concessão', val: k.nrcPendentes, sub: 'pendentes · ' + k.nrcTotal + ' no total', cor: '#A34400', ir: () => w.anAtalhoNRC && w.anAtalhoNRC() },
-    { rot: 'Concluídas', val: k.concluidas, sub: 'no arquivo', cor: '#888888', ir: () => irPara('arquivo') }
+    { rot: 'ROIs ativas', val: k.ativas, sub: k.total + ' no total', c: corFiltro('todas'), ir: () => abrirLista({}) },
+    { rot: 'No prazo', val: k.noPrazo, sub: 'dentro do prazo', c: corFiltro('v'), ir: () => abrirLista({ situacao: 'v' }) },
+    { rot: 'Atenção', val: k.atencao, sub: 'vence em até 1 dia', c: corFiltro('a'), ir: () => abrirLista({ situacao: 'a' }) },
+    { rot: 'Abrir SEI', val: k.abrirSEI, sub: 'prazo da ARO vencido', c: corFiltro('r'), ir: () => abrirLista({ situacao: 'r' }) },
+    { rot: 'SEI aberto', val: k.seiAberto, sub: k.seiExpirado + ' com prazo expirado', c: corFiltro('x'), ir: () => abrirLista({ situacao: 'sei' }) },
+    { rot: 'Não ratifica a concessão', val: k.nrcPendentes, sub: 'pendentes · ' + k.nrcTotal + ' no total', c: { bg: '#FFEFE0', fg: '#A34400', forte: '#C2410C' }, ir: () => w.anAtalhoNRC && w.anAtalhoNRC() },
+    { rot: 'Concluídas', val: k.concluidas, sub: 'no arquivo', c: corFiltro('c'), ir: () => irPara('arquivo') }
   ];
 
   return (
@@ -41,8 +42,9 @@ export default function Painel({ abrirLista }) {
 
       <div className="gv-kpis">
         {kpis.map((c) => (
-          <button type="button" key={c.rot} className="gv-kpi" style={{ borderTopColor: c.cor }} onClick={c.ir}>
-            <span className="gv-kpi-rot">{c.rot}</span>
+          <button type="button" key={c.rot} className="gv-kpi" onClick={c.ir}
+            style={{ borderTopColor: c.c.forte, background: 'linear-gradient(180deg, ' + c.c.bg + ' 0%, #FFFFFF 78%)' }}>
+            <span className="gv-kpi-rot" style={{ color: c.c.fg }}><i className="gv-kpi-bola" style={{ background: c.c.forte }} aria-hidden="true" />{c.rot}</span>
             <span className="gv-kpi-val">{c.val}</span>
             <span className="gv-kpi-sub">{c.sub}</span>
           </button>
@@ -68,7 +70,7 @@ export default function Painel({ abrirLista }) {
                           <div className="gv-sub">ARO {r.numero_aro || '—'}</div></td>
                         <td>{servidor(r)}</td>
                         <td>{texto(r.aro && r.aro.etapa)}</td>
-                        <td style={{ fontWeight: 600 }}>{p.texto}</td>
+                        <td style={{ fontWeight: 700, color: (SITUACAO[c] || SITUACAO.v).fg === '#FFFFFF' ? SITUACAO[c].bg : (SITUACAO[c] || SITUACAO.v).fg }}>{p.texto}</td>
                         <td><Selo cor={c} /></td>
                       </tr>
                     );

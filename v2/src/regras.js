@@ -1,14 +1,29 @@
 // Regras das telas React. Funções puras: a cor de cada ROI vem do getColor do app atual
 // (passado como parâmetro), para o semáforo ser exatamente o mesmo nas duas versões.
 
+// PALETA ÚNICA DE PRAZO (padrão gov.br). Tudo no /v2 sai daqui: selos, botões de filtro, cards do Painel,
+// barras laterais e o "Agora no SEST-RD" do menu. As telas antigas usam as mesmas cores em
+// public/legado/legado-govbr.css (classes .gv-sl-*) — se mudar aqui, mude lá.
+//   fg/bg = selo (texto/fundo) · forte/forteTx = botão selecionado, borda de card, barra, bolinha
 export const SITUACAO = {
-  v: { rotulo: 'No prazo', bg: '#E3F5E1', fg: '#168821', barra: '#168821' },
-  a: { rotulo: 'Atenção', bg: '#FFF5C2', fg: '#7A5200', barra: '#FFCD07' },
-  r: { rotulo: 'Abrir SEI', bg: '#FDE0DB', fg: '#B21A1A', barra: '#E52207' },
-  x: { rotulo: 'SEI aberto', bg: '#EFE6F8', fg: '#5B2D8E', barra: '#5B2D8E' },
-  xv: { rotulo: 'SEI expirado', bg: '#B21A1A', fg: '#FFFFFF', barra: '#B21A1A' },
-  c: { rotulo: 'Concluída', bg: '#EDEDED', fg: '#555555', barra: '#888888' }
+  v: { rotulo: 'No prazo', bg: '#E3F5E1', fg: '#0F5E17', forte: '#168821', forteTx: '#FFFFFF' },
+  a: { rotulo: 'Atenção', bg: '#FFF5C2', fg: '#7A5200', forte: '#FFCD07', forteTx: '#071D41' },
+  r: { rotulo: 'Abrir SEI', bg: '#FDE0DB', fg: '#B21A1A', forte: '#E52207', forteTx: '#FFFFFF' },
+  x: { rotulo: 'SEI aberto', bg: '#EFE6F8', fg: '#5B2D8E', forte: '#5B2D8E', forteTx: '#FFFFFF' },
+  xv: { rotulo: 'SEI expirado', bg: '#B21A1A', fg: '#FFFFFF', forte: '#B21A1A', forteTx: '#FFFFFF' },
+  c: { rotulo: 'Concluída', bg: '#EDEDED', fg: '#555555', forte: '#636363', forteTx: '#FFFFFF' }
 };
+Object.keys(SITUACAO).forEach((k) => { SITUACAO[k].barra = SITUACAO[k].forte; });
+// cores dos botões de filtro que não são uma situação
+export const FILTRO_COR = {
+  todas: { bg: '#EDF5FF', fg: '#1351B4', forte: '#1351B4', forteTx: '#FFFFFF' },
+  sei: { bg: '#EFE6F8', fg: '#5B2D8E', forte: '#5B2D8E', forteTx: '#FFFFFF' }
+};
+// cor de um botão de filtro / card (situação ou extra); texto legível sobre o fundo claro
+export function corFiltro(k) {
+  const s = SITUACAO[k] || FILTRO_COR[k] || FILTRO_COR.todas;
+  return { bg: k === 'xv' ? '#FDE0DB' : s.bg, fg: k === 'xv' ? '#B21A1A' : s.fg, forte: s.forte, forteTx: s.forteTx };
+}
 
 // mesma lista e mesma grafia do app atual (renderROIs)
 export const ETAPAS = ['Aguardando resposta', 'Processo em Exigencia', 'Processo em Fase de RO', 'Analise de Baixa',
