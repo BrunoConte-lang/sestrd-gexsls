@@ -1,0 +1,127 @@
+// Regras das telas React. Funções puras: a cor de cada ROI vem do getColor do app atual
+// (passado como parâmetro), para o semáforo ser exatamente o mesmo nas duas versões.
+
+export const SITUACAO = {
+  v: { rotulo: 'No prazo', bg: '#E3F5E1', fg: '#168821', barra: '#168821' },
+  a: { rotulo: 'Atenção', bg: '#FFF5C2', fg: '#7A5200', barra: '#FFCD07' },
+  r: { rotulo: 'Abrir SEI', bg: '#FDE0DB', fg: '#B21A1A', barra: '#E52207' },
+  x: { rotulo: 'SEI aberto', bg: '#EFE6F8', fg: '#5B2D8E', barra: '#5B2D8E' },
+  xv: { rotulo: 'SEI expirado', bg: '#B21A1A', fg: '#FFFFFF', barra: '#B21A1A' },
+  c: { rotulo: 'Concluída', bg: '#EDEDED', fg: '#555555', barra: '#888888' }
+};
+
+// mesma lista e mesma grafia do app atual (renderROIs)
+export const ETAPAS = ['Aguardando resposta', 'Processo em Exigencia', 'Processo em Fase de RO', 'Analise de Baixa',
+  'Apuracao de Irregularidade', 'Suporte Tecnico Pendente', 'Processo SEI Aberto', 'Baixa negada — Renotificar'];
+
+const ACENTOS = {
+  'Processo em Exigencia': 'Processo em exigência', 'Processo em Fase de RO': 'Processo em fase de RO',
+  'Analise de Baixa': 'Análise de baixa', 'Apuracao de Irregularidade': 'Apuração de irregularidade',
+  'Suporte Tecnico Pendente': 'Suporte técnico pendente', 'Processo SEI Aberto': 'Processo SEI aberto',
+  'Baixa negada — Renotificar': 'Baixa negada — renotificar',
+  'Ratifica a concessao com indicativo de revisao': 'Ratifica a concessão com indicativo de revisão',
+  'Ratifica o indeferimento': 'Ratifica o indeferimento',
+  'Nao ratifica a concessao': 'Não ratifica a concessão', 'Nao ratifica o indeferimento': 'Não ratifica o indeferimento'
+};
+export function texto(v) { return v ? (ACENTOS[v] || v) : '—'; }
+
+export function ativa(r) { return r && r.status !== 'Concluido'; }
+
+export function dataBR(iso) {
+  if (!iso) return '—';
+  const p = String(iso).slice(0, 10).split('-');
+  return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : String(iso);
+}
+
+function meiaNoite(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
+function dataLocal(iso) { const p = String(iso).slice(0, 10).split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); }
+
+// dias úteis (seg–sex) de hoje até o limite; negativo quando já venceu. Sem feriados, como o addWD do app atual.
+export function diasUteis(limiteISO, hoje = new Date()) {
+  if (!limiteISO) return null;
+  const h = meiaNoite(hoje), l = dataLocal(limiteISO);
+  if (isNaN(l)) return null;
+  const sinal = l >= h ? 1 : -1;
+  let n = 0;
+  const d = new Date(sinal > 0 ? h : l), fim = sinal > 0 ? l : h;
+  while (d < fim) { d.setDate(d.getDate() + 1); const s = d.getDay(); if (s !== 0 && s !== 6) n++; }
+  return sinal * n;
+}
+
+export function textoPrazo(du) {
+  if (du === null || du === undefined) return 'Sem prazo';
+  if (du < 0) return 'Venceu há ' + (-du) + ' d.u.';
+  if (du === 0) return 'Vence hoje';
+  if (du === 1) return 'Vence amanhã';
+  return du + ' d.u. restantes';
+}
+
+// prazo que importa para a situação: o do SEI quando há SEI aberto, senão o da ARO
+export function prazoDaROI(r, cor, hoje) {
+  const sei = (cor === 'x' || cor === 'xv') && r.sei && r.sei.data_limite;
+  const lim = sei ? r.sei.data_limite : (r.aro && r.aro.data_limite);
+  const du = diasUteis(lim, hoje);
+  return { limite: lim || null, du, texto: (sei ? 'SEI: ' : '') + textoPrazo(du) };
+}
+
+export function servidor(r) { return (r.aro && r.aro.nome_servidor) || '—'; }
+
+export function indicadores(rois, cor) {
+  const at = rois.filter(ativa), cont = { v: 0, a: 0, r: 0, x: 0, xv: 0 };
+  at.forEach((r) => { const c = cor(r); if (cont[c] !== undefined) cont[c]++; });
+  const nrc = rois.filter((r) => r.parecer === 'Nao ratifica a concessao');
+  return {
+    total: rois.length, ativas: at.length, concluidas: rois.length - at.length,
+    noPrazo: cont.v, atencao: cont.a, abrirSEI: cont.r, seiAberto: cont.x + cont.xv, seiExpirado: cont.xv,
+    nrcPendentes: nrc.filter(ativa).length, nrcTotal: nrc.length
+  };
+}
+
+// "Exige ação hoje": abrir SEI, SEI expirado e atenção, na ordem de prioridade do app atual
+export function exigeAcao(rois, cor, ordenar, limite = 8) {
+  return ordenar(rois.filter(ativa)).filter((r) => ['r', 'xv', 'a'].indexOf(cor(r)) !== -1).slice(0, limite);
+}
+
+export function filaPorEtapa(rois) {
+  const m = {};
+  rois.filter(ativa).forEach((r) => { const e = (r.aro && r.aro.etapa) || 'Sem etapa'; m[e] = (m[e] || 0) + 1; });
+  const ordem = ETAPAS.concat(Object.keys(m).filter((e) => ETAPAS.indexOf(e) === -1));
+  const lista = ordem.filter((e) => m[e]).map((e) => ({ etapa: e, nome: texto(e), qtd: m[e] }));
+  const max = Math.max(1, ...lista.map((l) => l.qtd));
+  return lista.map((l) => ({ ...l, pct: Math.round((l.qtd / max) * 100) }));
+}
+
+function normal(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); }
+
+export function busca(r, termo) {
+  if (!termo) return true;
+  const t = normal(termo);
+  const campos = [r.numero_roi, r.numero_aro, r.nb, r.protocolo_tarefa, r.protocolo_supervisao, r.notificador,
+    r.aro && r.aro.nome_servidor, r.aro && r.aro.matricula, r.aro && r.aro.nome_interessado, r.sei && r.sei.numero];
+  return campos.some((c) => normal(c).indexOf(t) !== -1);
+}
+
+// filtros da Lista: { situacao: 'todas'|'v'|'a'|'r'|'x'|'xv'|'sei', etapa, parecer, servidor, termo }
+export function filtrar(rois, cor, ordenar, f) {
+  const base = rois.filter(ativa).filter((r) => {
+    if (f.etapa && (!r.aro || r.aro.etapa !== f.etapa)) return false;
+    if (f.parecer && r.parecer !== f.parecer) return false;
+    if (f.servidor && servidor(r) !== f.servidor) return false;
+    return busca(r, f.termo);
+  });
+  const contagem = { todas: base.length, v: 0, a: 0, r: 0, x: 0, xv: 0, sei: 0 };
+  base.forEach((r) => { const c = cor(r); if (contagem[c] !== undefined) contagem[c]++; if (r.sei && r.sei.numero) contagem.sei++; });
+  const s = f.situacao || 'todas';
+  const linhas = base.filter((r) => s === 'todas' || (s === 'sei' ? !!(r.sei && r.sei.numero) : cor(r) === s));
+  return { linhas: ordenar(linhas), contagem };
+}
+
+export function distintos(rois, fn) {
+  const m = {};
+  rois.filter(ativa).forEach((r) => { const v = fn(r); if (v && v !== '—') m[v] = (m[v] || 0) + 1; });
+  return Object.keys(m).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+}
+
+export function iniciais(nome) {
+  return String(nome || '').split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '--';
+}

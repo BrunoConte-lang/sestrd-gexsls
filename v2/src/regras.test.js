@@ -1,0 +1,81 @@
+import { describe, it, expect } from 'vitest';
+import { diasUteis, textoPrazo, indicadores, exigeAcao, filaPorEtapa, filtrar, busca, texto, dataBR, prazoDaROI, iniciais } from './regras.js';
+
+// cor e ordem simples para teste (no app vêm de getColor/sortByPriority do app atual)
+const cor = (r) => r._c;
+const ordem = { r: 0, xv: 1, x: 2, a: 3, v: 4, c: 99 };
+const ordenar = (l) => l.slice().sort((a, b) => ordem[cor(a)] - ordem[cor(b)]);
+const roi = (id, c, extra = {}) => Object.assign({ id, _c: c, status: c === 'c' ? 'Concluido' : 'Pendente', numero_roi: 'ROI-' + id, aro: { etapa: 'Aguardando resposta', nome_servidor: 'Servidor ' + id } }, extra);
+
+describe('dias úteis', () => {
+  const seg = new Date(2026, 11, 7); // segunda, 07/12/2026
+  it('conta só seg–sex', () => {
+    expect(diasUteis('2026-12-07', seg)).toBe(0);
+    expect(diasUteis('2026-12-08', seg)).toBe(1);
+    expect(diasUteis('2026-12-14', seg)).toBe(5);   // próxima segunda
+    expect(diasUteis('2026-12-12', seg)).toBe(4);   // sábado não conta
+  });
+  it('negativo quando venceu', () => {
+    expect(diasUteis('2026-12-04', seg)).toBe(-1);  // sexta anterior
+    expect(diasUteis('2026-11-30', seg)).toBe(-5);
+  });
+  it('sem data → null', () => { expect(diasUteis(null, seg)).toBeNull(); expect(diasUteis('lixo', seg)).toBeNull(); });
+  it('texto do prazo', () => {
+    expect(textoPrazo(-2)).toBe('Venceu há 2 d.u.');
+    expect(textoPrazo(0)).toBe('Vence hoje');
+    expect(textoPrazo(1)).toBe('Vence amanhã');
+    expect(textoPrazo(5)).toBe('5 d.u. restantes');
+    expect(textoPrazo(null)).toBe('Sem prazo');
+  });
+  it('usa o prazo do SEI quando há SEI aberto', () => {
+    const r = { aro: { data_limite: '2026-12-01' }, sei: { numero: '1', data_limite: '2026-12-09' } };
+    expect(prazoDaROI(r, 'x', seg).texto).toBe('SEI: 2 d.u. restantes');
+    expect(prazoDaROI(r, 'r', seg).texto).toBe('Venceu há 4 d.u.');
+  });
+});
+
+describe('painel', () => {
+  const rois = [roi(1, 'v'), roi(2, 'a'), roi(3, 'r'), roi(4, 'x'), roi(5, 'xv'), roi(6, 'c'),
+    roi(7, 'v', { parecer: 'Nao ratifica a concessao' }), roi(8, 'c', { parecer: 'Nao ratifica a concessao' })];
+  it('indicadores', () => {
+    expect(indicadores(rois, cor)).toEqual({ total: 8, ativas: 6, concluidas: 2, noPrazo: 2, atencao: 1, abrirSEI: 1,
+      seiAberto: 2, seiExpirado: 1, nrcPendentes: 1, nrcTotal: 2 });
+  });
+  it('exige ação: abrir SEI, SEI expirado e atenção, nessa ordem', () => {
+    expect(exigeAcao(rois, cor, ordenar).map((r) => r.id)).toEqual([3, 5, 2]);
+  });
+  it('fila por etapa só com ativas, na ordem do app', () => {
+    const f = filaPorEtapa([roi(1, 'v'), roi(2, 'v', { aro: { etapa: 'Analise de Baixa' } }), roi(3, 'c', { aro: { etapa: 'Analise de Baixa' } })]);
+    expect(f.map((e) => [e.nome, e.qtd, e.pct])).toEqual([['Aguardando resposta', 1, 100], ['Análise de baixa', 1, 100]]);
+  });
+});
+
+describe('lista', () => {
+  const rois = [roi(1, 'v'), roi(2, 'r', { nb: '123.456.789-0' }), roi(3, 'x', { sei: { numero: '35014.1/2026' } }), roi(4, 'c')];
+  it('filtra por situação e conta os chips', () => {
+    const r = filtrar(rois, cor, ordenar, { situacao: 'r' });
+    expect(r.linhas.map((x) => x.id)).toEqual([2]);
+    expect(r.contagem).toMatchObject({ todas: 3, v: 1, r: 1, x: 1, sei: 1 });
+    expect(filtrar(rois, cor, ordenar, { situacao: 'sei' }).linhas.map((x) => x.id)).toEqual([3]);
+  });
+  it('busca sem acento e por NB', () => {
+    expect(busca(rois[1], '123.456')).toBe(true);
+    expect(busca({ aro: { nome_servidor: 'João Ávila' } }, 'joao avila')).toBe(true);
+    expect(busca(rois[0], 'nada')).toBe(false);
+  });
+  it('concluídas ficam fora', () => {
+    expect(filtrar(rois, cor, ordenar, {}).linhas.some((x) => x.id === 4)).toBe(false);
+  });
+});
+
+describe('textos', () => {
+  it('acentua os valores gravados sem acento', () => {
+    expect(texto('Nao ratifica a concessao')).toBe('Não ratifica a concessão');
+    expect(texto('Analise de Baixa')).toBe('Análise de baixa');
+    expect(texto('')).toBe('—');
+  });
+  it('datas e iniciais', () => {
+    expect(dataBR('2026-12-08')).toBe('08/12/2026');
+    expect(iniciais('Mirlane Mendes')).toBe('MM');
+  });
+});

@@ -1,0 +1,45 @@
+/* Repinta as telas do app atual no padrão gov.br e esconde o login/menu antigos
+   (a casca React assume essas partes). Carregado depois de legado.css. */
+:root{
+  --navy:#071D41;--navy2:#0C326F;--navy3:#1351B4;
+  --blue:#1351B4;--blue-lt:#EDF5FF;
+  --green:#168821;--green-lt:#E3F5E1;
+  --amber:#7A5200;--amber-lt:#FFF5C2;
+  --red:#B21A1A;--red-lt:#FDE0DB;
+  --roxo:#5B2D8E;--roxo-lt:#EFE6F8;
+  --orange:#A34400;--orange-lt:#FFEFE0;
+  --gray:#555555;--gray-lt:#F8F8F8;--gray-bd:#DDDDDD;
+  --white:#FFFFFF;--text:#333333;--text2:#555555;
+  --radius:6px;--radius-lg:8px;
+  --shadow:0 1px 4px rgba(0,0,0,.08);
+  --shadow-md:0 4px 16px rgba(0,0,0,.10);
+}
+body{font-family:Raleway,system-ui,-apple-system,"Segoe UI",sans-serif;background:#F8F8F8;color:#333333}
+button,input,select,textarea{font-family:inherit}
+
+/* Login, menu lateral e barra superior antigos: substituídos pela casca nova */
+#login-screen{display:none!important}
+#app{display:none!important}
+
+/* Área das telas antigas dentro da casca */
+#main-content{padding:0!important;background:transparent}
+
+/* Componentes antigos com o visual novo */
+.btn{border-radius:100px;font-weight:600;min-height:36px;padding:.45rem 1.1rem}
+.btn-sm{min-height:32px;padding:.3rem .9rem}
+.btn-primary{background:#1351B4;border-color:#1351B4;color:#FFFFFF}
+.btn-primary:hover{background:#0C326F}
+.btn-secondary{background:#FFFFFF;border:1px solid #1351B4;color:#1351B4}
+.btn-secondary:hover{background:#EDF5FF}
+.card,.kpi{border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.08);border:none}
+.card-title{color:#071D41;font-weight:700}
+.roi-table th{text-transform:uppercase;font-size:12px;letter-spacing:.04em;color:#555555;background:#F8F8F8}
+.badge{border-radius:100px;font-weight:700}
+input,select,textarea{border-color:#888888}
+input:focus,select:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:3px solid #FFCD07;outline-offset:1px}
+.modal{border-radius:12px}
+.modal-hdr{border-bottom:1px solid #E6E6E6}
+.modal-hdr-title{color:#071D41;font-weight:700}
+.toast{background:#071D41;border-radius:8px}
+.loading-overlay{z-index:2000}
+.modal-bg{z-index:1500}

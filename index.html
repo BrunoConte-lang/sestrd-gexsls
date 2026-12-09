@@ -196,8 +196,10 @@ textarea{resize:vertical;min-height:90px}
       <button class="nav-item active" id="nav-dashboard" data-view="dashboard">📊 Dashboard</button>
       <button class="nav-item" id="nav-rois" data-view="rois">📋 ROIs</button>
       <button class="nav-item" id="nav-ro" data-view="ro">🔄 Revisao de Oficio</button>
-      <button class="nav-item" id="nav-relatorio" data-view="relatorio">📄 Relatorios</button>
-      <button class="nav-item" id="nav-graficos" data-view="graficos">📈 Graficos</button>
+      <button class="nav-item" id="nav-analises" data-view="analises">📊 Relatórios e Análises</button>
+      <div class="nav-lbl">Indicador</div>
+      <button class="nav-item" id="nav-idme" data-view="idme">⏱ IdME ARO</button>
+      <button class="nav-item" id="nav-mapa" data-view="mapa">🎯 Mapa Estratégico</button>
       <button class="nav-item" id="nav-arquivo" data-view="arquivo">🗂 Arquivo (Concluidas)</button>
       <button class="nav-item" id="nav-log" data-view="log">📜 Log Completo</button>
     </nav>
@@ -239,8 +241,8 @@ textarea{resize:vertical;min-height:90px}
       </div>
       <div class="form-grid">
         <div class="form-group"><label>Número da ROI *</label><input id="f-roi" placeholder="ROI-2025-00001"></div>
-        <div class="form-group"><label>Número da ARO</label><input id="f-aro" placeholder="ARO-2025-00001"></div>
-        <div class="form-group"><label>Data Criação ROI *</label><input type="date" id="f-data-criacao"></div>
+        <div class="form-group"><label>Número da ARO (subtarefa no PAT)</label><input id="f-aro" placeholder="Ex.: 1241360532"></div>
+        <div class="form-group"><label>Data Criação ROI (DER da subtarefa) *</label><input type="date" id="f-data-criacao"></div>
         <div class="form-group"><label>Data Notificação ARO</label><input type="date" id="f-data-notif"></div>
         <div class="form-group"><label>Protocolo Supervisão *</label><input id="f-prot-sup" placeholder="SUP-2025-0000"></div>
         <div class="form-group"><label>Protocolo Tarefa Supervisionada</label><input id="f-prot-tar" placeholder="TAR-2025-0000"></div>
@@ -375,7 +377,132 @@ textarea{resize:vertical;min-height:90px}
 // ═══════════════════════════════════════════
 // SUPABASE CLIENT
 // ═══════════════════════════════════════════
-const _supa = supabase.createClient('https://sjnjtaqlkfcrlcfzowmj.supabase.co', 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNqbmp0YXFsa2ZjcmxjZnpvd21qIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3MzIwMDcsImV4cCI6MjA5NTMwODAwN30.RrW4Sj6ga2FvCUVkz-aZlaL1kNstJej3UhfmqtHVAhM');
+var SUPA_URL = 'https://sjnjtaqlkfcrlcfzowmj.supabase.co';
+var SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNqbmp0YXFsa2ZjcmxjZnpvd21qIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3MzIwMDcsImV4cCI6MjA5NTMwODAwN30.RrW4Sj6ga2FvCUVkz-aZlaL1kNstJej3UhfmqtHVAhM';
+var _supa = secNovoCliente(null);
+
+// ═══════════════════════════════════════════
+// SEGURANÇA — sessão conferida no Supabase (sestrd_seguranca.sql)
+//   modo 'seguro': login por RPC, token no cabeçalho x-sestrd-token, RLS por sessão
+//   modo 'legado': banco ainda sem o SQL de segurança -> comportamento antigo
+// ═══════════════════════════════════════════
+var SEC = { modo: null, token: null, timer: null };
+var SEC_SENHA_PADRAO = '5b608fe2aef50f6ac429df4334553431728f003a06bb82c53679bc9dd40f1f63';
+function secNovoCliente(token) {
+  var opts = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'sestrd-' + (token ? 's' : 'p') } };
+  if (token) opts.global = { headers: { 'x-sestrd-token': token } };
+  return supabase.createClient(SUPA_URL, SUPA_KEY, opts);
+}
+function secFaltaFuncao(err) {
+  return !!err && (err.code === 'PGRST202' || err.code === '42883' || /could not find the function/i.test(err.message || ''));
+}
+function secErroSessao(err) {
+  return !!err && SEC.modo === 'seguro' && (err.code === '42501' || /row-level security|permission denied/i.test(err.message || ''));
+}
+async function secLogin(username, hash) {
+  var r = await _supa.rpc('sestrd_login', { p_username: username, p_hash: hash });
+  if (r.error) { if (secFaltaFuncao(r.error)) return { legado: true }; throw r.error; }
+  return r.data || { ok: false, erro: 'credenciais' };
+}
+function secIniciarSessao(token) {
+  SEC.modo = 'seguro'; SEC.token = token;
+  _supa = secNovoCliente(token);
+  clearInterval(SEC.timer);
+  SEC.timer = setInterval(secRenovar, 20 * 60 * 1000);
+}
+async function secRenovar() {
+  if (SEC.modo !== 'seguro' || !state.user) return;
+  try {
+    var r = await _supa.rpc('sestrd_renovar');
+    if (!r.error && r.data === false) secSessaoExpirou();
+  } catch (e) { console.error('secRenovar:', e); }
+}
+function secSessaoExpirou() {
+  if (!state.user) return;
+  toast('Sua sessão expirou. Entre novamente — a última alteração pode não ter sido salva.');
+  logout();
+}
+async function secRpc(nome, args) {
+  var r = await _supa.rpc(nome, args || {});
+  if (r.error) {
+    if (secErroSessao(r.error) && r.error.message !== 'Acesso negado') secSessaoExpirou();
+    throw r.error;
+  }
+  return r.data;
+}
+function secChecarGravacao(r, onde) {
+  if (!r || !r.error) return true;
+  console.error(onde + ':', r.error);
+  if (secErroSessao(r.error)) secSessaoExpirou();
+  else toast('Erro ao salvar no banco: ' + r.error.message);
+  return false;
+}
+document.addEventListener('visibilitychange', function () { if (!document.hidden) secRenovar(); });
+
+// Realtime no modo seguro: a tabela sestrd_sinal avisa "registro X de tal tabela mudou"
+var SEC_RT = { pend: {}, timer: null };
+function secIniciarRealtime() {
+  if (SEC.modo !== 'seguro') { iniciarRealtime(); return; }
+  if (typeof IDME !== 'undefined') IDME._rt = true;
+  try {
+    _supa.channel('sestrd-sinal')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'sestrd_sinal' }, function (p) {
+        var s = p && p.new; if (!s || !s.tabela) return;
+        SEC_RT.pend[s.tabela] = SEC_RT.pend[s.tabela] || {};
+        SEC_RT.pend[s.tabela][String(s.reg_id)] = true;
+        clearTimeout(SEC_RT.timer);
+        SEC_RT.timer = setTimeout(secRtAplicar, 400);
+      })
+      .subscribe(function (st) { console.log('sinal realtime:', st); });
+  } catch (e) { console.error('Realtime error:', e); }
+}
+async function secRtAplicar() {
+  var pend = SEC_RT.pend; SEC_RT.pend = {};
+  var mudou = {};
+  var tabs = Object.keys(pend);
+  for (var t = 0; t < tabs.length; t++) {
+    var tab = tabs[t];
+    if (['rois', 'ros', 'idme_aro'].indexOf(tab) === -1) continue;
+    var ids = Object.keys(pend[tab]); // ids de rois/ros são texto no banco real
+    for (var i = 0; i < ids.length; i += 100) {
+      var parte = ids.slice(i, i + 100);
+      var res = await _supa.from(tab).select('*').in('id', parte);
+      if (res.error) { console.error('sinal ' + tab + ':', res.error); continue; }
+      secRtMesclar(tab, parte, res.data || []);
+      mudou[tab] = true;
+    }
+  }
+  if (mudou.rois) {
+    if (state.view === 'dashboard') renderDashboard();
+    else if (state.view === 'rois') renderROIs();
+    else if (state.view === 'arquivo') renderArquivo();
+    else if (state.view === 'relatorio') renderRelatorio();
+    else if (typeof idmeRerender === 'function') idmeRerender();
+  }
+  if (mudou.ros && state.view === 'ro') renderRO();
+  if (mudou.idme_aro && typeof idmeRerender === 'function') idmeRerender();
+}
+function secRtMesclar(tab, ids, rows) {
+  var porId = {};
+  rows.forEach(function (r) { porId[String(r.id)] = r; });
+  ids.forEach(function (id) {
+    var k = String(id), row = porId[k];
+    if (tab === 'idme_aro') {
+      if (typeof IDME === 'undefined' || !IDME.ok) return;
+      if (Number(id) === 0) { if (row) IDME.cfg = idmeMesclarCfg(row.data); return; }
+      var ix = IDME.items.findIndex(function (it) { return String(it.id) === k; });
+      if (!row) { if (ix !== -1) IDME.items.splice(ix, 1); }
+      else if (ix !== -1) IDME.items[ix] = row.data; else IDME.items.push(row.data);
+      return;
+    }
+    var holder = tab === 'rois' ? state : roState, chave = tab === 'rois' ? 'rois' : 'ros';
+    var lista = holder[chave];
+    var j = lista.findIndex(function (r) { return String(r.id) === k; });
+    if (!row) { if (j !== -1) lista.splice(j, 1); }
+    else if (j !== -1) lista[j] = row.data;
+    else lista.unshift(row.data);
+  });
+}
 
 // SHA-256 hash via SubtleCrypto
 async function hashSenha(senha) {
@@ -405,10 +532,10 @@ var roState = { ros: [], modalOpen: false, comentROId: null };
 async function saveRO() {
   if (!roState.ros || !roState.ros.length) return;
   var upserts = roState.ros.map(function(r){ return {id:r.id, data:r}; });
-  try { await _supa.from('ros').upsert(upserts); } catch(e) { console.error('saveRO:', e); }
+  try { secChecarGravacao(await _supa.from('ros').upsert(upserts), 'saveRO'); } catch(e) { console.error('saveRO:', e); }
 }
 async function saveROSingle(ro) {
-  try { await _supa.from('ros').upsert({id:ro.id, data:ro}); } catch(e) { console.error('saveROSingle:', e); }
+  try { secChecarGravacao(await _supa.from('ros').upsert({id:ro.id, data:ro}), 'saveROSingle'); } catch(e) { console.error('saveROSingle:', e); }
 }
 async function loadRO() {
   try {
@@ -628,11 +755,11 @@ function isNaoRatificaConcessao(roi) {
 // ═══════════════════════════════════════════
 async function save() {
   if (!state.rois) return;
-  try { await _supa.from('rois').upsert(state.rois.map(function(r){ return {id:r.id,data:r}; })); }
+  try { secChecarGravacao(await _supa.from('rois').upsert(state.rois.map(function(r){ return {id:r.id,data:r}; })), 'save'); }
   catch(e) { console.error('save:', e); }
 }
 async function saveSingle(roi) {
-  try { await _supa.from('rois').upsert({id:roi.id, data:roi}); }
+  try { secChecarGravacao(await _supa.from('rois').upsert({id:roi.id, data:roi}), 'saveSingle'); }
   catch(e) { console.error('saveSingle:', e); }
 }
 async function load() {
@@ -724,31 +851,47 @@ async function tentarLogin(perfil) {
   showLoading('Autenticando...');
   try {
     var hash = await hashSenha(senha);
-    var res  = await _supa.from('usuarios')
-      .select('*').eq('username', username).eq('ativo', true).single();
-    if (res.error || !res.data) {
-      hideLoading(); erroEl.style.display='block'; return;
-    }
-    var u = res.data;
-    if (u.senha_hash !== hash) {
-      hideLoading(); erroEl.textContent='Usuário ou senha incorretos.'; erroEl.style.display='block'; return;
+    var u, primeiroAcesso;
+    var lg = await secLogin(username, hash);
+    if (lg.legado) {
+      // banco ainda sem sestrd_seguranca.sql: comportamento antigo
+      SEC.modo = 'legado';
+      var res  = await _supa.from('usuarios')
+        .select('*').eq('username', username).eq('ativo', true).single();
+      if (res.error || !res.data) {
+        hideLoading(); erroEl.textContent='Usuário ou senha incorretos.'; erroEl.style.display='block'; return;
+      }
+      u = res.data;
+      if (u.senha_hash !== hash) {
+        hideLoading(); erroEl.textContent='Usuário ou senha incorretos.'; erroEl.style.display='block'; return;
+      }
+      primeiroAcesso = (u.senha_hash === SEC_SENHA_PADRAO && u.username !== 'admin');
+    } else {
+      if (!lg.ok) {
+        hideLoading();
+        erroEl.textContent = lg.erro === 'bloqueado'
+          ? 'Muitas tentativas com senha errada. Aguarde 15 minutos e tente de novo.'
+          : 'Usuário ou senha incorretos.';
+        erroEl.style.display='block'; return;
+      }
+      u = lg.usuario; primeiroAcesso = !!lg.primeiro_acesso;
+      secIniciarSessao(lg.token);
     }
     if (perfil && u.perfil !== perfil) {
-      hideLoading(); erroEl.textContent='Acesso negado. Use o botão correto para o seu perfil.'; erroEl.style.display='block'; return;
+      hideLoading(); logout(); erroEl.textContent='Acesso negado. Use o botão correto para o seu perfil.'; erroEl.style.display='block'; return;
     }
     state.user = { id:u.id, nome:u.nome, username:u.username, perfil:u.perfil,
                    initials:u.nome.split(' ').map(function(w){return w[0];}).join('').substring(0,2).toUpperCase() };
 
     // Verifica primeiro acesso (senha padrao)
-    var SENHA_PADRAO = '5b608fe2aef50f6ac429df4334553431728f003a06bb82c53679bc9dd40f1f63';
-    if (u.senha_hash === SENHA_PADRAO && u.username !== 'admin') {
+    if (primeiroAcesso) {
       hideLoading();
       abrirModalPrimeiroAcesso(u.id, u.nome);
       return;
     }
 
     showLoading('Carregando dados...');
-    await load(); await loadRO();
+    await load(); await loadRO(); await idmeLoad();
     hideLoading();
     document.getElementById('login-screen').style.display = 'none';
     document.getElementById('app').style.display = 'block';
@@ -768,14 +911,14 @@ async function tentarLogin(perfil) {
     }
     showView('dashboard');
     initContentListeners();
-    iniciarRealtime();
+    secIniciarRealtime();
   } catch(e) {
     hideLoading(); console.error(e);
     erroEl.textContent='Erro de conexao. Tente novamente.'; erroEl.style.display='block';
   }
 }
 function abrirModalPrimeiroAcesso(userId, nomeUser) {
-  var html = '<div class="modal-bg" id="modal-primeiro" style="display:flex"><div class="modal" style="width:440px">';
+  var html = '<div class="modal-bg" id="modal-primeiro" style="display:flex;z-index:1000"><div class="modal" style="width:440px">';
   html += '<div class="modal-hdr" style="background:var(--navy);border-radius:12px 12px 0 0">';
   html += '<div>';
   html += '<div class="modal-hdr-title" style="color:white">🔐 Primeiro Acesso — Defina sua Senha</div>';
@@ -804,13 +947,21 @@ function abrirModalPrimeiroAcesso(userId, nomeUser) {
     if (s1 !== s2) { toast('As senhas nao conferem.'); return; }
     showLoading('Salvando senha...');
     var hash = await hashSenha(s1);
-    var res  = await _supa.from('usuarios').update({senha_hash: hash}).eq('id', userId);
+    if (hash === SEC_SENHA_PADRAO) { hideLoading(); toast('Escolha uma senha diferente da senha inicial.'); return; }
+    if (SEC.modo === 'seguro') {
+      try {
+        var rs = await secRpc('sestrd_trocar_senha', { p_atual: SEC_SENHA_PADRAO, p_nova: hash });
+        if (!rs || !rs.ok) { hideLoading(); toast('Não foi possível salvar a senha (' + (rs && rs.erro) + ').'); return; }
+      } catch (e) { hideLoading(); toast('Erro ao salvar senha: ' + e.message); return; }
+    } else {
+      var res  = await _supa.from('usuarios').update({senha_hash: hash}).eq('id', userId);
+      if (res.error) { hideLoading(); toast('Erro ao salvar senha: ' + res.error.message); return; }
+    }
     hideLoading();
-    if (res.error) { toast('Erro ao salvar senha: ' + res.error.message); return; }
     document.getElementById('modal-primeiro').remove();
     toast('Senha cadastrada com sucesso! Redirecionando...');
     showLoading('Carregando dados...');
-    await load(); await loadRO();
+    await load(); await loadRO(); await idmeLoad();
     hideLoading();
     document.getElementById('login-screen').style.display = 'none';
     document.getElementById('app').style.display = 'block';
@@ -831,6 +982,7 @@ function abrirModalPrimeiroAcesso(userId, nomeUser) {
     }
     showView('dashboard');
     initContentListeners();
+    secIniciarRealtime();
   });
 }
 
@@ -848,7 +1000,7 @@ function abrirTrocarSenha() {
   html += '<input type="password" id="ts-conf" placeholder="Repita a nova senha"></div>';
   html += '</div>';
   html += '<div class="modal-ftr">';
-  html += '<button class="btn btn-secondary" id="btn-ts-x">Cancelar</button>';
+  html += '<button class="btn btn-secondary" id="btn-ts-cancel">Cancelar</button>';
   html += '<button class="btn btn-primary" id="btn-ts">Salvar Nova Senha</button>';
   html += '</div></div></div>';
   document.body.insertAdjacentHTML('beforeend', html);
@@ -864,20 +1016,36 @@ function abrirTrocarSenha() {
     if (sNova !== sConf) { toast('As senhas nao conferem.'); return; }
     showLoading('Verificando...');
     var hashAtual = await hashSenha(sAtual);
-    var res = await _supa.from('usuarios').select('senha_hash').eq('id', state.user.id).single();
-    if (res.error || !res.data || res.data.senha_hash !== hashAtual) {
-      hideLoading(); toast('Senha atual incorreta.'); return;
-    }
     var hashNova = await hashSenha(sNova);
-    var upd = await _supa.from('usuarios').update({senha_hash: hashNova}).eq('id', state.user.id);
-    hideLoading();
-    if (upd.error) { toast('Erro ao salvar: ' + upd.error.message); return; }
+    if (SEC.modo === 'seguro') {
+      try {
+        var rs = await secRpc('sestrd_trocar_senha', { p_atual: hashAtual, p_nova: hashNova });
+        hideLoading();
+        if (!rs || !rs.ok) { toast(rs && rs.erro === 'senha_atual' ? 'Senha atual incorreta.' : 'Não foi possível alterar a senha.'); return; }
+      } catch (e) { hideLoading(); toast('Erro ao salvar: ' + e.message); return; }
+    } else {
+      var res = await _supa.from('usuarios').select('senha_hash').eq('id', state.user.id).single();
+      if (res.error || !res.data || res.data.senha_hash !== hashAtual) {
+        hideLoading(); toast('Senha atual incorreta.'); return;
+      }
+      var upd = await _supa.from('usuarios').update({senha_hash: hashNova}).eq('id', state.user.id);
+      hideLoading();
+      if (upd.error) { toast('Erro ao salvar: ' + upd.error.message); return; }
+    }
     document.getElementById('modal-trocar-senha').remove();
     toast('Senha alterada com sucesso!');
   });
 }
 
 function logout() {
+  if (SEC.modo === 'seguro') {
+    try { _supa.rpc('sestrd_logout').then(function () {}, function () {}); } catch (e) {}
+  }
+  try { _supa.removeAllChannels(); } catch (e) {}
+  clearInterval(SEC.timer);
+  SEC.modo = null; SEC.token = null;
+  _supa = secNovoCliente(null);
+  if (typeof IDME !== 'undefined') IDME._rt = false;
   document.getElementById('login-screen').style.display = 'flex';
   document.getElementById('app').style.display = 'none';
   document.getElementById('inp-username').value = '';
@@ -889,11 +1057,16 @@ function logout() {
 // NAVEGAÇÃO
 // ═══════════════════════════════════════════
 function showView(view, roiId) {
+  if (view==='relatorio' || view==='graficos' || view==='entradas') {
+    if (!AN.f) AN.f = anFiltrosPadrao();
+    AN.aba = view==='relatorio' ? 'completo' : (view==='entradas' ? 'es' : 'geral');
+    view = 'analises';
+  }
   state.view = view;
   document.querySelectorAll('.nav-item').forEach(function(n) { n.classList.remove('active'); });
   var nEl = document.getElementById('nav-'+view);
   if (nEl) nEl.classList.add('active');
-  var titles = {dashboard:'Dashboard',rois:'ROIs Ativas',log:'Log de Auditoria',arquivo:'Arquivo — ROIs Concluidas',detail:'Detalhe ROI / ARO',notificacao:'Gerar Notificacao',despacho:'Gerar Despacho SEI',usuarios:'Gestao de Usuarios',graficos:'Graficos — Visao Gerencial',relatorio:'Relatorio — Situacao Atual',ro:'Revisao de Oficio — ROs Ativas'};
+  var titles = {dashboard:'Dashboard',rois:'ROIs Ativas',log:'Log de Auditoria',arquivo:'Arquivo — ROIs Concluidas',detail:'Detalhe ROI / ARO',notificacao:'Gerar Notificacao',despacho:'Gerar Despacho SEI',usuarios:'Gestao de Usuarios',graficos:'Graficos — Visao Gerencial',relatorio:'Relatorio — Situacao Atual',ro:'Revisao de Oficio — ROs Ativas',idme:'IdME ARO — Estoque de subtarefas de ARO',mapa:'Mapa Estratégico — IdME ARO',analises:'Relatórios e Análises'};
   document.getElementById('topbar-title').textContent = titles[view] || view;
   if (view==='detail' && roiId) { state.selROI = roiId; renderDetail(roiId); }
   else if (view==='notificacao' && roiId) { state.selROI = roiId; renderNotif(roiId); }
@@ -906,6 +1079,9 @@ function showView(view, roiId) {
   else if (view==='relatorio') renderRelatorio();
   else if (view==='ro') renderRO();
   else if (view==='usuarios') renderUsuarios();
+  else if (view==='idme') renderIdme();
+  else if (view==='analises') renderAnalises();
+  else if (view==='mapa') renderMapa();
 }
 
 // ═══════════════════════════════════════════
@@ -933,6 +1109,7 @@ function iniciarRealtime() {
         else if (state.view==='rois') renderROIs();
         else if (state.view==='arquivo') renderArquivo();
         else if (state.view==='relatorio') renderRelatorio();
+        else if (typeof idmeRerender==='function') idmeRerender();
       })
       .subscribe(function(status){ console.log('rois realtime:', status); });
 
@@ -968,12 +1145,15 @@ function renderDashboard() {
   var html = '';
 
   // KPIs linha 1
-  html += '<div class="kpi-grid" style="grid-template-columns:repeat(5,1fr)">';
+  var _nrcTot = rois.filter(function(r){ return r.parecer==='Nao ratifica a concessao'; });
+  var _nrcPend = _nrcTot.filter(function(r){ return r.status!=='Concluido'; }).length;
+  html += '<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">';
   html += kpi('Total ROIs', total, activeRois.length+' ativas / '+concluidas+' concluidas', '');
   html += kpi('No Prazo', verde, 'dentro do prazo', 'bgreen');
   html += kpi('Atencao', atenc, '1 dia util restante', 'bamber');
   html += kpi('Abrir SEI', aberSEI.length, 'aguardando processo', 'bred');
   html += kpi('Concluidas', concluidas, 'encerradas', '');
+  html += '<div class="kpi broxo" style="cursor:pointer" onclick="anAtalhoNRC()" title="Abrir relatório filtrado"><div class="kpi-lbl">Não ratifica a concessão</div><div class="kpi-val">'+_nrcPend+'</div><div class="kpi-sub">pendentes · '+_nrcTot.length+' no total</div></div>';
   html += '</div>';
 
   // SEI em separado
@@ -1360,12 +1540,13 @@ function renderDetail(roiId) {
   h += '<div class="detail-grid">';
   h += '<div class="detail-field"><div class="detail-lbl">Protocolo Supervisao</div><input class="edit-roi-field mono" data-campo="protocolo_supervisao" value="'+(roi.protocolo_supervisao||'')+'" style="font-family:var(--mono);font-size:13px;padding:.3rem .6rem;border:1px solid var(--gray-bd);border-radius:6px;width:100%"></div>';
   h += '<div class="detail-field"><div class="detail-lbl">Protocolo Tarefa</div><input class="edit-roi-field mono" data-campo="protocolo_tarefa" value="'+(roi.protocolo_tarefa||'')+'" style="font-family:var(--mono);font-size:13px;padding:.3rem .6rem;border:1px solid var(--gray-bd);border-radius:6px;width:100%"></div>';
+  h += idmeCampoDetalhe(roi);
   h += '<div class="detail-field full"><div class="detail-lbl">Parecer</div><select class="edit-roi-field" data-campo="parecer" style="font-size:13px;padding:.3rem .6rem;border:1px solid var(--gray-bd);border-radius:6px;width:100%"><option value="Ratifica a concessao com indicativo de revisao"'+(roi.parecer==='Ratifica a concessao com indicativo de revisao'?' selected':'')+'>Ratifica a concessão com indicativo de revisão</option><option value="Ratifica o indeferimento"'+(roi.parecer==='Ratifica o indeferimento'?' selected':'')+'>Ratifica o indeferimento</option><option value="Nao ratifica a concessao"'+(roi.parecer==='Nao ratifica a concessao'?' selected':'')+'>Não ratifica a concessão</option><option value="Nao ratifica o indeferimento"'+(roi.parecer==='Nao ratifica o indeferimento'?' selected':'')+'>Não ratifica o indeferimento</option></select></div>';
   h += '<div class="detail-field"><div class="detail-lbl">Tipo de Revisao</div><select class="edit-roi-field" data-campo="tipo_revisao" style="font-size:13px;padding:.3rem .6rem;border:1px solid var(--gray-bd);border-radius:6px;width:100%"><option'+(roi.tipo_revisao==='Procedimental'?' selected':'')+'>Procedimental</option><option'+(roi.tipo_revisao==='Material'?' selected':'')+'>Material</option><option'+(roi.tipo_revisao==='Procedimental e Material'?' selected':'')+'>Procedimental e Material</option></select></div>';
   h += '<div class="detail-field"><div class="detail-lbl">Numero da ARO</div><input class="edit-roi-field mono" data-campo="numero_aro" value="'+(roi.numero_aro||'')+'" style="font-family:var(--mono);font-size:13px;padding:.3rem .6rem;border:1px solid var(--gray-bd);border-radius:6px;width:100%"></div>';
   h += '<div class="detail-field"><div class="detail-lbl">NB</div><input class="edit-roi-field" data-campo="nb" value="'+(roi.nb||'')+'" style="font-size:13px;padding:.3rem .6rem;border:1px solid var(--gray-bd);border-radius:6px;width:100%"></div>';
   // Data criacao editavel
-  h += '<div class="detail-field"><div class="detail-lbl">Data Criacao ROI</div>';
+  h += '<div class="detail-field"><div class="detail-lbl">Data Criacao ROI (DER)</div>';
   h += '<input type="date" value="'+(roi.data_criacao||'')+'" data-action="edit-campo" data-id="'+roi.id+'" data-campo="data_criacao" style="font-size:13px;padding:.3rem .6rem;border:1px solid var(--gray-bd);border-radius:6px;max-width:165px"></div>';
   h += '</div>';
   h += '<div style="margin-top:.75rem;display:flex;justify-content:flex-end"><button class="btn btn-primary btn-sm" onclick="salvarEdicaoROI(\''+roi.id+'\')">💾 Salvar Alterações</button></div>';
@@ -2448,9 +2629,15 @@ function _gerarPDFGraficosInterno() {
 async function renderUsuarios() {
   if (!state.user || state.user.perfil !== 'chefia') { showView('dashboard'); return; }
   showLoading('Carregando usuarios...');
-  var res = await _supa.from('usuarios').select('*').order('created_at');
+  var lista = [];
+  if (SEC.modo === 'seguro') {
+    try { lista = (await secRpc('sestrd_usuarios_listar')) || []; }
+    catch (e) { hideLoading(); toast('Erro ao carregar usuários: ' + e.message); return; }
+  } else {
+    var res = await _supa.from('usuarios').select('*').order('created_at');
+    lista = res.data || [];
+  }
   hideLoading();
-  var lista = res.data || [];
 
   document.getElementById('topbar-title').textContent = 'Gestao de Usuarios';
   var html = '';
@@ -2508,16 +2695,28 @@ async function criarUsuario() {
   var perfil   = document.getElementById('usr-perfil').value;
   if (!nome||!username||!senha) { toast('Preencha todos os campos.'); return; }
   if (senha.length < 6) { toast('Senha deve ter ao menos 6 caracteres.'); return; }
+  if (SEC.modo === 'seguro') {
+    showLoading('Criando usuario...');
+    try {
+      var rc = await secRpc('sestrd_usuario_criar', { p_username: username, p_nome: nome, p_perfil: perfil, p_hash: await hashSenha(senha) });
+      hideLoading();
+      if (!rc || !rc.ok) {
+        var msgs = { existe: 'Usuario ja existe. Escolha outro nome.', limite: 'Limite de 20 usuarios atingido.', perfil: 'Perfil inválido.' };
+        toast(msgs[rc && rc.erro] || 'Não foi possível criar o usuário.'); return;
+      }
+    } catch (e) { hideLoading(); toast('Erro: ' + e.message); return; }
+  } else {
   var countRes = await _supa.from('usuarios').select('id', {count:'exact',head:true}).eq('ativo',true);
   if ((countRes.count||0) >= 20) { toast('Limite de 20 usuarios atingido.'); return; }
   showLoading('Criando usuario...');
   var hash = await hashSenha(senha);
-  var res  = await _supa.from('usuarios').insert({username,senha_hash:hash,perfil,nome,ativo:true});
+  var res  = await _supa.from('usuarios').insert({username:username,senha_hash:hash,perfil:perfil,nome:nome,ativo:true});
   hideLoading();
   if (res.error) {
     if (res.error.code==='23505') toast('Usuario ja existe. Escolha outro nome.');
     else toast('Erro: '+res.error.message);
     return;
+  }
   }
   document.getElementById('modal-usr').remove();
   toast('Usuario '+username+' criado!');
@@ -2544,9 +2743,14 @@ function abrirModalSenha(userId, nomeU) {
     if (s1 !== s2) { toast('Senhas nao conferem.'); return; }
     showLoading('Salvando...');
     var hash = await hashSenha(s1);
-    var res  = await _supa.from('usuarios').update({senha_hash:hash}).eq('id', userId);
+    if (SEC.modo === 'seguro') {
+      try { await secRpc('sestrd_usuario_senha', { p_id: String(userId), p_hash: hash }); }
+      catch (e) { hideLoading(); toast('Erro: ' + e.message); return; }
+    } else {
+      var res  = await _supa.from('usuarios').update({senha_hash:hash}).eq('id', userId);
+      if (res.error) { hideLoading(); toast('Erro: '+res.error.message); return; }
+    }
     hideLoading();
-    if (res.error) { toast('Erro: '+res.error.message); return; }
     document.getElementById('modal-senha').remove();
     toast('Senha alterada com sucesso!');
   });
@@ -2554,7 +2758,12 @@ function abrirModalSenha(userId, nomeU) {
 
 async function toggleUsuario(userId, novoStatus) {
   showLoading('Atualizando...');
-  await _supa.from('usuarios').update({ativo:novoStatus}).eq('id', userId);
+  if (SEC.modo === 'seguro') {
+    try { await secRpc('sestrd_usuario_ativo', { p_id: String(userId), p_ativo: !!novoStatus }); }
+    catch (e) { hideLoading(); toast('Erro: ' + e.message); return; }
+  } else {
+    await _supa.from('usuarios').update({ativo:novoStatus}).eq('id', userId);
+  }
   hideLoading();
   toast(novoStatus ? 'Usuario ativado.' : 'Usuario desativado.');
   renderUsuarios();
@@ -2569,7 +2778,14 @@ async function deletarUsuario(userId, nomeU) {
   var justif = prompt('Justificativa para exclusão (obrigatório):');
   if (!justif || !justif.trim()) { toast('Justificativa obrigatória.'); return; }
   showLoading('Excluindo usuário...');
-  await _supa.from('usuarios').delete().eq('id', userId);
+  if (SEC.modo === 'seguro') {
+    try {
+      var rx = await secRpc('sestrd_usuario_excluir', { p_id: String(userId) });
+      if (rx && rx.erro === 'proprio') { hideLoading(); toast('Você não pode excluir o próprio usuário.'); return; }
+    } catch (e) { hideLoading(); toast('Erro: ' + e.message); return; }
+  } else {
+    await _supa.from('usuarios').delete().eq('id', userId);
+  }
   hideLoading();
   toast('Usuário "' + nomeU + '" excluído permanentemente.');
   renderUsuarios();
@@ -2588,6 +2804,7 @@ function renderRelatorio() {
   html += '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem;flex-wrap:wrap;gap:.5rem">';
   html += '<div style="font-size:13px;color:var(--gray)">Gerado em: '+new Date().toLocaleString('pt-BR')+' por '+state.user.nome+'</div>';
   html += '<div style="display:flex;gap:.5rem">';
+  html += '<button class="btn btn-secondary btn-sm" data-view="entradas">↔ Entradas e saídas (IdME)</button>';
   html += '<button class="btn btn-secondary btn-sm" onclick="window.print()">🖨 Imprimir</button>';
   html += '<button class="btn btn-secondary btn-sm" onclick="gerarExcelRelatorio()">📊 Exportar Excel</button>';
   html += '<button class="btn btn-primary btn-sm" onclick="gerarPDFRelatorio()">⬇ Gerar PDF</button>';
@@ -2664,6 +2881,7 @@ function renderRelatorio() {
   // Render charts inside report if enabled
   if(f.graficos){
     setTimeout(function(){
+      if (state.view!=='relatorio' && !(state.view==='analises' && AN.aba==='completo')) return;
       var d = calcDadosGraficos();
       destroyChart('gauge'); destroyChart('donut'); destroyChart('etapas'); destroyChart('evolucao');
       criarChartGauge(d);
@@ -2676,7 +2894,7 @@ function renderRelatorio() {
 
 function toggleRelatorio(campo, val){
   window._relatorioFiltros[campo] = val;
-  renderRelatorio();
+  if (state.view==='analises') renderAnalises(); else renderRelatorio();
 }
 
 function secaoRelatorioROI(titulo, lista, isConcluida){
@@ -3678,9 +3896,9 @@ function salvarEdicaoROI(id) {
       roi[campo] = valor;
     }
   });
-  if (!alteracoes.length) { toast('Nenhuma alteração detectada.'); return; }
+  if (!alteracoes.length) { idmeSyncROI(roi); toast('Nenhuma alteração detectada.'); return; }
   addLog(roi, 'Edição manual de campos ROI', alteracoes.join(' | '));
-  saveSingle(roi);
+  saveSingle(roi); idmeSyncROI(roi);
   toast('Alterações salvas com sucesso!');
   renderDetail(id);
 }
@@ -3791,7 +4009,7 @@ function reativarROI(id) {
     roi.aro.etapa  = 'Aguardando resposta';
   }
   addLog(roi, '[REATIVACAO] Cadastro reativado pela Chefia', 'Motivo: '+justif.trim());
-  saveSingle(roi);
+  idmeAposReativar(roi); saveSingle(roi);
   toast('Cadastro reativado: '+roi.numero_roi);
   renderDetail(id);
 }
@@ -3914,11 +4132,13 @@ function simEmail(id) {
 }
 function baixaOK(id) {
   var roi = state.rois.find(function(r){ return r.id===id; });
+  var _idmeConc = idmeAntesDaBaixa(roi);
+  if (_idmeConc === false) { toast('Baixa cancelada.'); return; }
   roi.status='Concluido'; roi.aro.status='Concluido';
   roi.aro.etapa='Baixa aprovada pela Chefia';
   roi.aro.data_analise_baixa=null; roi.aro.data_limite_baixa=null;
   addLog(roi,'Baixa aprovada pela Chefia','ROI concluida');
-  saveSingle(roi); toast('Baixa aprovada! ROI concluida.');
+  idmeAposBaixa(roi, _idmeConc); saveSingle(roi); toast('Baixa aprovada! ROI concluida.');
   if (state.view==='dashboard') renderDashboard(); else renderDetail(id);
 }
 function baixaNO(id) {
@@ -3987,7 +4207,7 @@ function salvarROI() {
     sei: null,
     logs:[{ts:new Date().toISOString(), user:state.user.nome, acao:'ROI criada', detalhe:''}]
   };
-  state.rois.unshift(novaROI); saveSingle(novaROI);
+  state.rois.unshift(novaROI); saveSingle(novaROI); idmeSyncROI(novaROI);
   closeModal(); toast('ROI cadastrada!'); showView('detail', novaROI.id);
 }
 
@@ -4071,16 +4291,16 @@ function renderPATQueue(){
   function sel(i,f,opts){ var v=q[i][f]||''; var s='<select onchange="patSet('+i+',\''+f+'\',this.value)" style="'+(v?reqStyle:missStyle)+'"><option value="">Selecione...</option>';
     opts.forEach(function(o){ s+='<option'+(o===v?' selected':'')+'>'+patEsc(o)+'</option>'; }); return s+'</select>'; }
   function ro(i,f){ var v=q[i][f]||''; return '<input value="'+patEsc(v)+'" oninput="patSet('+i+',\''+f+'\',this.value)" style="'+reqStyle+';background:#f8fafc">'; }
-  var h = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;min-width:1100px">';
+  var h = '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;min-width:1240px">';
   h += '<thead><tr style="background:#f1f5f9;text-align:left">'
-     + ['#','Nº ROI *','Nº ARO','Servidor *','Parecer *','Tipo *','Prot. Sup. *','Prot. Revisada','NB','Matríc.','Notif.','']
+     + ['#','Nº ROI *','Nº ARO','Servidor *','Parecer *','Tipo *','Prot. Sup. *','Prot. Revisada','NB','Matríc.','Notif.','DER da ROI/ARO','']
        .map(function(c){ return '<th style="padding:.4rem;border-bottom:1px solid #e2e8f0;white-space:nowrap">'+c+'</th>'; }).join('')
      + '</tr></thead><tbody>';
   q.forEach(function(r,i){
     h += '<tr style="border-bottom:1px solid #f1f5f9">'
       + '<td style="padding:.3rem;color:#64748b">'+(i+1)+'</td>'
       + '<td style="padding:.3rem;min-width:120px">'+inp(i,'numero_roi','ROI-...')+'</td>'
-      + '<td style="padding:.3rem;min-width:120px">'+inp(i,'numero_aro','ARO-...').replace(missStyle,reqStyle)+'</td>'
+      + '<td style="padding:.3rem;min-width:120px">'+inp(i,'numero_aro','Nº subtarefa PAT').replace(missStyle,reqStyle)+'</td>'
       + '<td style="padding:.3rem;min-width:130px">'+inp(i,'nome_servidor','Nome')+'</td>'
       + '<td style="padding:.3rem;min-width:170px">'+sel(i,'parecer',PAT_PARECER_OPTS)+'</td>'
       + '<td style="padding:.3rem;min-width:120px">'+sel(i,'tipo_revisao',PAT_TIPO_OPTS)+'</td>'
@@ -4089,6 +4309,7 @@ function renderPATQueue(){
       + '<td style="padding:.3rem;min-width:90px">'+ro(i,'nb')+'</td>'
       + '<td style="padding:.3rem;min-width:80px">'+ro(i,'matricula')+'</td>'
       + '<td style="padding:.3rem;min-width:130px"><input type="date" value="'+patEsc(r.data_notificacao)+'" oninput="patSet('+i+',\'data_notificacao\',this.value)" style="'+reqStyle+'"></td>'
+      + '<td style="padding:.3rem;min-width:130px"><input type="date" value="'+patEsc(r.der_aro)+'" oninput="patSet('+i+',\'der_aro\',this.value)" title="DER da subtarefa (vira a Data de Criação da ROI e entra no IdME)" style="'+reqStyle+'"></td>'
       + '<td style="padding:.3rem"><button class="btn btn-secondary btn-sm" onclick="patRemove('+i+')" title="Remover">✕</button></td>'
       + '</tr>';
   });
@@ -4130,7 +4351,7 @@ function confirmarLotePAT(){
       protocolo_tarefa: r.protocolo_tarefa||'',
       parecer: r.parecer, tipo_revisao: r.tipo_revisao,
       nb: r.nb||'',
-      data_criacao: fmtISO(new Date()),
+      data_criacao: r.der_aro || fmtISO(new Date()),
       origem_revisao: r.origem_revisao||'', revisao_instrucao: r.revisao_instrucao||'', revisao_direito: r.revisao_direito||'',
       status:'Pendente', notificador: state.user.nome,
       aro:{
@@ -4143,7 +4364,7 @@ function confirmarLotePAT(){
       sei:null,
       logs:[{ts:new Date().toISOString(), user:state.user.nome, acao:'ROI criada (importação PAT)', detalhe:''}]
     };
-    state.rois.unshift(novaROI); saveSingle(novaROI); criadas++;
+    state.rois.unshift(novaROI); saveSingle(novaROI); idmeSyncROI(novaROI); criadas++;
   });
   window._patQueue=[];
   closePATModal();
@@ -4422,6 +4643,1767 @@ document.getElementById('btn-csv-confirmar').addEventListener('click', confirmar
 document.getElementById('csv-input').addEventListener('input', atualizarContadorCSV);
 document.getElementById('csv-revisao-table').addEventListener('change', csvCampoEditado);
 document.getElementById('csv-revisao-table').addEventListener('input',  csvCampoEditado);
+</script>
+<script>
+// ═══════════════════════════════════════════════════════════════
+// IdME ARO — Idade Média do Estoque das subtarefas de ARO  (v2: ao vivo pelas ROIs)
+// Fonte principal: as próprias ROIs (Número da ARO + Data de Criação = DER).
+// Tabela Supabase idme_aro { id bigint, data jsonb }:
+//   id = nº da subtarefa de ARO → dados extras (DER oficial da planilha, providências)
+//        e AROs "avulsas" (estão no PAT, mas sem ROI no app)
+//   id 0 = configuração do mapa (metas, resultados oficiais, fechamentos mensais)
+// Regras:
+//   idade (dias) = hoje − DER (dias corridos)      IdME = Σ idades ÷ quantidade
+//   saída        = data de conclusão no PAT (pedida na baixa da ROI)
+// ═══════════════════════════════════════════════════════════════
+
+var IDME = {
+  items: [], cfg: null, ok: true, carregado: false,
+  filtros: { busca: '', servidor: '', faixa: '', vinculo: '' },
+  ano: new Date().getFullYear(),
+  mapaEdit: false,
+  importacao: null
+};
+
+var IDME_FAIXAS = [
+  { k: 'f1', min: 0,   max: 45,  nome: '0 a 45 dias',       bg: '#BBF7D0', fg: '#14532D', seta: '▼' },
+  { k: 'f2', min: 46,  max: 90,  nome: '46 a 90 dias',      bg: '#F9A8D4', fg: '#500724', seta: '▼' },
+  { k: 'f3', min: 91,  max: 180, nome: '91 a 180 dias',     bg: '#FDE047', fg: '#422006', seta: '►' },
+  { k: 'f4', min: 181, max: 365, nome: '181 a 365 dias',    bg: '#FB923C', fg: '#431407', seta: '▲' },
+  { k: 'f5', min: 366, max: 1e9, nome: 'Acima de 365 dias', bg: '#DC2626', fg: '#FFFFFF', seta: '▲▲' }
+];
+var IDME_MESES = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+var PARECER_NRC = 'Nao ratifica a concessao';
+
+var IDME_CFG_PADRAO = {
+  tipo: 'config',
+  unidade: '09.001 - GERÊNCIA EXECUTIVA SÃO LUÍS',
+  objetivo: 'Aumentar a eficiência no reconhecimento de direitos e na manutenção de benefícios',
+  acao: 'Monitorar a eficiência do acompanhamento das revisões de ofício identificadas – ROI',
+  indicador: 'Idade Média do Estoque das subtarefas de Acompanhamento da Revisão de Ofício - IdME ARO',
+  resp: '01.500.1 CGRD',
+  metas: {
+    '2026-01': 300, '2026-02': 285, '2026-03': 280, '2026-04': 275, '2026-05': 272, '2026-06': 270,
+    '2026-07': 268, '2026-08': 260, '2026-09': 258, '2026-10': 256, '2026-11': 255, '2026-12': 240
+  },
+  resultados: {
+    '2026-01': 392, '2026-02': 405, '2026-03': 405, '2026-04': 394, '2026-05': 360,
+    '2026-06': 292, '2026-07': 261, '2026-08': 243, '2026-09': 206, '2026-10': 190
+  },
+  resultados_auto: {},
+  fechamentos: {}
+};
+
+// ─── utilidades ───
+function idmeHojeISO() {
+  var d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function idmeISOtoUTC(iso) { var p = String(iso).split('-'); return Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])); }
+function idmeDias(a, b) { if (!a || !b) return null; return Math.round((idmeISOtoUTC(b) - idmeISOtoUTC(a)) / 86400000); }
+function idmeBRtoISO(s) {
+  var m = String(s || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!m) return null;
+  var iso = m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+  var d = new Date(idmeISOtoUTC(iso));
+  if (d.getUTCDate() !== Number(m[1]) || d.getUTCMonth() + 1 !== Number(m[2])) return null;
+  return iso;
+}
+function idmeSerialToISO(n) {
+  var d = new Date(Date.UTC(1899, 11, 30) + Math.round(Number(n)) * 86400000);
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
+}
+function idmeTsToISO(ts) {
+  var d = new Date(ts);
+  if (isNaN(d)) return null;
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function idmeDiaAnterior(iso) { return new Date(idmeISOtoUTC(iso) - 86400000).toISOString().substring(0, 10); }
+function idmeCelulaData(v) {
+  if (v === null || v === undefined || v === '' || v === '-') return null;
+  if (typeof v === 'number') return idmeSerialToISO(v);
+  if (v instanceof Date) return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0') + '-' + String(v.getDate()).padStart(2, '0');
+  var s = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.substring(0, 10);
+  return idmeBRtoISO(s.substring(0, 10));
+}
+function idmeMesISO(iso) { return iso ? iso.substring(0, 7) : ''; }
+function idmeMesLabel(mm) { return IDME_MESES[Number(mm.substring(5, 7)) - 1] + '/' + mm.substring(2, 4); }
+function idmeEsc(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function idmeNormProt(v) { return String(v == null ? '' : v).replace(/\D/g, ''); }
+function idmeFmt(n, casas) {
+  if (n === null || n === undefined || isNaN(n)) return '—';
+  return Number(n).toLocaleString('pt-BR', { minimumFractionDigits: casas || 0, maximumFractionDigits: casas || 0 });
+}
+function idmeHexRGB(hex) { var n = parseInt(hex.replace('#', ''), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+function idmeChartImg(id) { var c = document.getElementById(id); if (!c) return null; try { return c.toDataURL('image/png'); } catch (e) { return null; } }
+function parecerLabel(p) { return typeof pareceComAcento === 'function' ? pareceComAcento(p) : (p || ''); }
+
+// ─── universo do indicador ───
+function idmeNumARO(roi) {
+  var v = String((roi && roi.numero_aro) || '').trim();
+  if (!v || /[A-Za-z]/.test(v)) return '';
+  var d = idmeNormProt(v);
+  return d.length >= 5 ? d : '';
+}
+function idmeDataBaixaLog(roi) {
+  var ts = null;
+  (roi.logs || []).forEach(function (l) {
+    if (String(l.acao || '').indexOf('Baixa aprovada') === 0 && (!ts || l.ts > ts)) ts = l.ts;
+  });
+  return ts ? idmeTsToISO(ts) : null;
+}
+function idmeServNome(roi) {
+  var n = roi && roi.aro && roi.aro.nome_servidor ? String(roi.aro.nome_servidor) : '';
+  n = n.replace(/\s+/g, ' ').trim().toUpperCase();
+  return n || '(SEM SERVIDOR)';
+}
+function idmeItensPorProt() {
+  var m = {};
+  IDME.items.forEach(function (i) { m[idmeNormProt(i.protocolo)] = i; });
+  return m;
+}
+function idmeAcharROI(id) { return (state.rois || []).find(function (r) { return String(r.id) === String(id); }) || null; }
+function idmeRecDeROI(r, it) {
+  var a = idmeNumARO(r) || idmeNormProt(it && it.protocolo);
+  var der = (it && it.der) || r.data_criacao || '';
+  var conc = r.status === 'Concluido';
+  var dc = null, aprox = false, baixa = conc ? idmeDataBaixaLog(r) : null;
+  if (conc) {
+    dc = r.data_conclusao_pat || (it && it.data_conclusao_pat) || null;
+    if (!dc && baixa) { dc = baixa; aprox = true; }
+  }
+  return { key: a, protocolo: a, der: der, status: conc ? 'concluida' : 'pendente', data_conclusao_pat: dc, saida_aprox: aprox,
+           data_baixa_app: baixa, roi: r, item: it || null, servidor: idmeServNome(r) };
+}
+// Lista única: ROIs com nº de ARO + AROs avulsas da planilha
+function idmeUniverso() {
+  var porProt = idmeItensPorProt(), usados = {}, out = [];
+  var melhor = {}; // nº de ARO repetido: conta uma vez, preferindo a ROI pendente
+  (state.rois || []).forEach(function (r) {
+    var a = idmeNumARO(r);
+    if (!a) return;
+    if (!melhor[a] || (melhor[a].status === 'Concluido' && r.status !== 'Concluido')) melhor[a] = r;
+  });
+  Object.keys(melhor).forEach(function (a) {
+    usados[a] = true;
+    var rec = idmeRecDeROI(melhor[a], porProt[a]);
+    if (rec.der) out.push(rec);
+  });
+  IDME.items.forEach(function (it) {
+    var p = idmeNormProt(it.protocolo);
+    if (usados[p] || !it.der) return;
+    var r = it.roi_id_manual ? idmeAcharROI(it.roi_id_manual) : null;
+    if (r) { out.push(idmeRecDeROI(r, it)); return; }
+    out.push({ key: p, protocolo: p, der: it.der, status: it.status === 'concluida' ? 'concluida' : 'pendente',
+               data_conclusao_pat: it.data_conclusao_pat || null, saida_aprox: false, data_baixa_app: it.data_baixa_app || null,
+               roi: null, item: it, servidor: it.servidor_ref ? String(it.servidor_ref).toUpperCase() : '(SEM SERVIDOR)' });
+  });
+  return out;
+}
+function idmeFaixa(d) {
+  for (var i = 0; i < IDME_FAIXAS.length; i++) if (d >= IDME_FAIXAS[i].min && d <= IDME_FAIXAS[i].max) return IDME_FAIXAS[i];
+  return IDME_FAIXAS[0];
+}
+function idmeIdade(rec, refISO) {
+  var fim = rec.status === 'concluida' && rec.data_conclusao_pat ? rec.data_conclusao_pat : (refISO || idmeHojeISO());
+  return idmeDias(rec.der, fim);
+}
+function idmePendentes(univ) { return (univ || idmeUniverso()).filter(function (r) { return r.status === 'pendente'; }); }
+function idmeOrdenar(lista) {
+  return lista.slice().sort(function (a, b) {
+    if (a.der !== b.der) return a.der < b.der ? -1 : 1;
+    return String(a.protocolo).localeCompare(String(b.protocolo));
+  });
+}
+function idmeCalcular(lista, refISO) {
+  var n = lista.length, soma = 0;
+  lista.forEach(function (i) { soma += idmeIdade(i, refISO); });
+  return { n: n, soma: soma, media: n ? soma / n : null };
+}
+function idmeEstoqueEm(univ, refISO) {
+  return univ.filter(function (i) {
+    if (!i.der || i.der > refISO) return false;
+    if (i.status === 'concluida') return !!(i.data_conclusao_pat && i.data_conclusao_pat > refISO);
+    return true;
+  });
+}
+function idmeRecDaROIporId(roi) {
+  var a = idmeNumARO(roi);
+  var u = idmeUniverso();
+  return u.find(function (x) { return x.roi && String(x.roi.id) === String(roi.id); }) || (a ? u.find(function (x) { return x.key === a; }) : null) || null;
+}
+
+// ─── persistência ───
+function idmeMesclarCfg(dados) {
+  var base = JSON.parse(JSON.stringify(IDME_CFG_PADRAO));
+  if (!dados) return base;
+  Object.keys(dados).forEach(function (k) {
+    if (dados[k] && typeof dados[k] === 'object' && !Array.isArray(dados[k]) && base[k] && typeof base[k] === 'object') {
+      base[k] = Object.assign({}, base[k], dados[k]);
+    } else base[k] = dados[k];
+  });
+  return base;
+}
+async function idmeLoad() {
+  try {
+    var res = await _supa.from('idme_aro').select('*');
+    if (res.error) throw res.error;
+    IDME.ok = true;
+    var rows = res.data || [];
+    var cfgRow = rows.find(function (r) { return Number(r.id) === 0; });
+    IDME.items = rows.filter(function (r) { return Number(r.id) !== 0; }).map(function (r) { return r.data; });
+    IDME.cfg = idmeMesclarCfg(cfgRow ? cfgRow.data : null);
+    if (!cfgRow) idmeSalvarCfg();
+  } catch (e) {
+    console.error('idmeLoad:', e);
+    IDME.ok = false; IDME.items = []; IDME.cfg = idmeMesclarCfg(null);
+  }
+  IDME.carregado = true;
+  idmeRegistrarResultadoDoMes();
+  idmeRealtime();
+}
+async function idmeSalvarItem(item) {
+  item.atualizado_em = new Date().toISOString();
+  try {
+    var r = await _supa.from('idme_aro').upsert({ id: Number(item.id), data: item });
+    if (r.error) throw r.error;
+  } catch (e) { console.error('idmeSalvarItem:', e); toast('Erro ao salvar a ARO ' + item.protocolo + ' no indicador.'); }
+}
+async function idmeSalvarLote(lista) {
+  for (var i = 0; i < lista.length; i += 200) {
+    var parte = lista.slice(i, i + 200).map(function (it) { it.atualizado_em = new Date().toISOString(); return { id: Number(it.id), data: it }; });
+    var r = await _supa.from('idme_aro').upsert(parte);
+    if (r.error) throw r.error;
+  }
+}
+async function idmeSalvarCfg() {
+  try { var r = await _supa.from('idme_aro').upsert({ id: 0, data: IDME.cfg }); if (r.error) throw r.error; }
+  catch (e) { console.error('idmeSalvarCfg:', e); }
+}
+function idmeRegistrarResultadoDoMes() {
+  if (!IDME.ok || !IDME.cfg) return;
+  var hoje = idmeHojeISO(), mes = idmeMesISO(hoje);
+  var c = idmeCalcular(idmePendentes());
+  if (c.media === null) return;
+  IDME.cfg.resultados_auto = IDME.cfg.resultados_auto || {};
+  var atual = IDME.cfg.resultados_auto[mes], valor = Math.round(c.media);
+  if (atual && atual.em === hoje && atual.valor === valor) return;
+  IDME.cfg.resultados_auto[mes] = { valor: valor, em: hoje, n: c.n };
+  idmeSalvarCfg();
+}
+function idmeRealtime() {
+  if (IDME._rt || !IDME.ok || SEC.modo === 'seguro') return;
+  IDME._rt = true;
+  try {
+    _supa.channel('idme-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'idme_aro' }, function (payload) {
+        if (payload.eventType === 'DELETE') {
+          var oid = payload.old && payload.old.id;
+          IDME.items = IDME.items.filter(function (i) { return String(i.id) !== String(oid); });
+        } else if (payload.new && payload.new.data) {
+          if (Number(payload.new.id) === 0) IDME.cfg = idmeMesclarCfg(payload.new.data);
+          else {
+            var inc = payload.new.data;
+            var ix = IDME.items.findIndex(function (i) { return String(i.id) === String(inc.id); });
+            if (ix !== -1) IDME.items[ix] = inc; else IDME.items.push(inc);
+          }
+        }
+        idmeRerender();
+      }).subscribe();
+  } catch (e) { console.error('idme realtime:', e); }
+}
+function idmeRerender() {
+  if (state.view === 'idme') renderIdme();
+  else if (state.view === 'mapa') renderMapa();
+  else if (state.view === 'analises' && AN.aba !== 'completo') renderAnalises();
+}
+function idmeHist(item, acao) {
+  item.hist = item.hist || [];
+  item.hist.push({ data: new Date().toISOString(), acao: acao, por: state.user ? state.user.nome : '—' });
+}
+function idmeAchar(id) { return IDME.items.find(function (i) { return String(i.id) === String(id); }); }
+function idmeGarantirItem(prot) {
+  var p = idmeNormProt(prot), it = idmeAchar(p);
+  if (!it) { it = { id: Number(p), protocolo: p, origem: 'extras', providencias: [], criado_em: new Date().toISOString() }; IDME.items.push(it); }
+  return it;
+}
+
+// ─── ganchos com a ROI ───
+function idmeSyncROI(roi) { idmeRegistrarResultadoDoMes(); }
+function idmeAntesDaBaixa(roi) {
+  if (!idmeNumARO(roi)) return undefined;
+  var resp = prompt('IdME ARO — a subtarefa de ARO ' + idmeNumARO(roi) + ' sairá do estoque.\n\nInforme a DATA DE CONCLUSÃO no PAT (dd/mm/aaaa):', fmtBR(idmeHojeISO()));
+  if (resp === null) return false;
+  var iso = idmeBRtoISO(resp);
+  if (!iso) { alert('Data inválida. Use dd/mm/aaaa.'); return false; }
+  if (roi.data_criacao && iso < roi.data_criacao) { alert('A conclusão não pode ser anterior à criação da ROI (' + fmtBR(roi.data_criacao) + ').'); return false; }
+  if (iso > idmeHojeISO()) { alert('A conclusão no PAT não pode estar no futuro.'); return false; }
+  return iso;
+}
+// chamada ANTES do saveSingle da baixa
+function idmeAposBaixa(roi, iso) {
+  if (!iso) return;
+  roi.data_conclusao_pat = iso;
+  addLog(roi, 'IdME ARO: conclusão no PAT', fmtBR(iso));
+  setTimeout(idmeRegistrarResultadoDoMes, 0);
+}
+function idmeAposReativar(roi) {
+  if (roi.data_conclusao_pat) { roi.data_conclusao_pat = null; }
+  setTimeout(idmeRegistrarResultadoDoMes, 0);
+}
+function idmeCampoDetalhe(roi) {
+  var st;
+  if (!idmeNumARO(roi)) st = '<span style="color:var(--amber)">Preencha o Número da ARO (só números, como no PAT) para entrar no IdME</span>';
+  else {
+    var rec = idmeRecDaROIporId(roi);
+    if (!rec) st = '<span style="color:var(--amber)">Sem Data de Criação: não entra no IdME</span>';
+    else if (rec.status === 'concluida') st = 'Fora do estoque · conclusão no PAT ' + (rec.data_conclusao_pat ? fmtBR(rec.data_conclusao_pat) + (rec.saida_aprox ? ' (data da baixa)' : '') : '—');
+    else st = 'No estoque · DER ' + fmtBR(rec.der) + ' · ' + idmePill(idmeIdade(rec));
+  }
+  return '<div class="detail-field"><div class="detail-lbl">IdME ARO</div><div style="font-size:13px;padding-top:.2rem">' + st + '</div></div>';
+}
+
+// ─── componentes visuais ───
+function idmePill(dias) {
+  if (dias === null || dias === undefined) return '—';
+  var f = idmeFaixa(dias);
+  return '<span title="' + f.nome + '" style="display:inline-flex;align-items:center;gap:.35rem;padding:.2rem .6rem;border-radius:999px;font-weight:600;font-size:12.5px;white-space:nowrap;background:' + f.bg + ';color:' + f.fg + '">' +
+    '<span aria-hidden="true" style="font-size:10px">' + f.seta + '</span>' + idmeFmt(dias) + ' dias</span>';
+}
+function idmeLegendaFaixas() {
+  var h = '<div style="display:flex;flex-wrap:wrap;gap:.75rem;margin-top:.75rem;font-size:12px;color:var(--gray)">Faixas de tempo:';
+  IDME_FAIXAS.slice().reverse().forEach(function (fx) {
+    h += '<span style="display:inline-flex;align-items:center;gap:.3rem"><span style="padding:0 .45rem;border-radius:999px;background:' + fx.bg + ';color:' + fx.fg + ';font-weight:600">' + fx.seta + '</span>' + fx.nome + '</span>';
+  });
+  return h + '</div>';
+}
+function idmeAviso() {
+  if (IDME.ok) return '';
+  return '<div class="card" style="border-left:4px solid var(--red);background:var(--red-lt);margin-bottom:1rem"><div style="font-weight:600;color:var(--red);margin-bottom:.25rem">Tabela do indicador não encontrada no Supabase</div>' +
+    '<div style="font-size:13px">O IdME é calculado pelas ROIs, mas metas, providências e AROs avulsas não serão salvas até executar o <strong>idme_aro_setup.sql</strong>.</div></div>';
+}
+function idmeMetaDoMes(mes) { var c = IDME.cfg || IDME_CFG_PADRAO; return c.metas && c.metas[mes] != null && c.metas[mes] !== '' ? Number(c.metas[mes]) : null; }
+function idmeCorResultado(r, p) {
+  if (r === null || r === undefined) return { bg: '#F1F5F9', fg: '#64748B', nome: 'Sem dado' };
+  if (p === null || p === undefined) return { bg: '#E2E8F0', fg: '#1E293B', nome: 'Sem meta' };
+  if (r <= p) return { bg: '#BBF7D0', fg: '#14532D', nome: 'Meta atingida' };
+  if (r <= p * 1.10) return { bg: '#FEF08A', fg: '#422006', nome: 'Até 10% acima da meta' };
+  return { bg: '#FECACA', fg: '#7F1D1D', nome: 'Mais de 10% acima da meta' };
+}
+function idmeModal(html, largura) {
+  var bg = document.getElementById('idme-modal');
+  if (!bg) { bg = document.createElement('div'); bg.id = 'idme-modal'; bg.className = 'modal-bg'; document.body.appendChild(bg); }
+  bg.innerHTML = '<div class="modal" style="width:' + (largura || 640) + 'px;max-width:96vw">' + html + '</div>';
+  bg.style.display = 'flex';
+}
+function idmeFecharModal() { var bg = document.getElementById('idme-modal'); if (bg) bg.style.display = 'none'; }
+var IDME_LBL = 'display:flex;flex-direction:column;gap:.25rem;font-size:12px;font-weight:600;color:var(--gray)';
+var IDME_INP = 'padding:.5rem;border:1px solid var(--gray-bd);border-radius:var(--radius);font-family:inherit;font-size:13.5px;background:var(--white)';
+
+// ═══════════════════════════════════════════
+// VIEW: IdME ARO (lista operacional)
+// ═══════════════════════════════════════════
+function renderIdme() {
+  var el = document.getElementById('main-content');
+  if (!IDME.carregado) { el.innerHTML = '<div class="card">Carregando indicador...</div>'; idmeLoad().then(renderIdme); return; }
+  var univ = idmeUniverso();
+  var pend = idmeOrdenar(idmePendentes(univ));
+  var calc = idmeCalcular(pend), hoje = idmeHojeISO();
+  var meta = idmeMetaDoMes(idmeMesISO(hoje));
+  var cor = idmeCorResultado(calc.media === null ? null : Math.round(calc.media), meta);
+  var f = IDME.filtros;
+  var porServ = {};
+  pend.forEach(function (i) { porServ[i.servidor] = (porServ[i.servidor] || 0) + 1; });
+  var servs = Object.keys(porServ).sort(function (a, b) { return porServ[b] - porServ[a] || a.localeCompare(b); });
+  var lista = pend.filter(function (i) {
+    var idade = idmeIdade(i, hoje);
+    if (f.faixa && idmeFaixa(idade).k !== f.faixa) return false;
+    if (f.servidor && i.servidor !== f.servidor) return false;
+    if (f.vinculo === 'com' && !i.roi) return false;
+    if (f.vinculo === 'sem' && i.roi) return false;
+    if (f.busca) {
+      var q = f.busca.toLowerCase();
+      var alvo = [i.protocolo, i.servidor, i.item ? i.item.responsavel_pat : '', i.roi ? i.roi.numero_roi : ''].join(' ').toLowerCase();
+      if (alvo.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+  var calcF = idmeCalcular(lista);
+  var avulsas = pend.filter(function (i) { return !i.roi; });
+  var semNum = (state.rois || []).filter(function (r) { return r.status !== 'Concluido' && !idmeNumARO(r); });
+
+  var h = idmeAviso();
+  h += '<div style="display:flex;flex-wrap:wrap;gap:.5rem;justify-content:space-between;align-items:center;margin-bottom:1rem">';
+  h += '<div style="font-size:13px;color:var(--gray)">Calculado ao vivo pelas ROIs · idade = hoje (' + fmtBR(hoje) + ') − DER · da mais antiga para a mais nova</div>';
+  h += '<div style="display:flex;flex-wrap:wrap;gap:.5rem">';
+  h += '<input type="file" id="idme-file" accept=".xlsx,.xls" style="display:none" onchange="idmeImportarArquivo(this)">';
+  h += '<button class="btn btn-secondary btn-sm" onclick="document.getElementById(\'idme-file\').click()">📥 Conferir com a planilha do PAT</button>';
+  h += '<button class="btn btn-secondary btn-sm" onclick="idmeAdicionarManual()">+ ARO sem ROI</button>';
+  h += '<button class="btn btn-secondary btn-sm" onclick="idmeExportarPlanilha()">⬇ Exportar planilha</button>';
+  h += '<button class="btn btn-secondary btn-sm" onclick="anAbrir(\'es\')">↔ Entradas e saídas</button>';
+  h += '<button class="btn btn-secondary btn-sm" onclick="showView(\'mapa\')">🎯 Mapa estratégico</button>';
+  h += '</div></div>';
+
+  h += '<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">';
+  h += '<div class="kpi" style="border-top:4px solid ' + cor.fg + '"><div class="kpi-lbl">IdME ARO agora</div><div class="kpi-val">' + idmeFmt(calc.media, 1) + ' <span style="font-size:14px;font-weight:500;color:var(--gray)">dias</span></div>' +
+       '<div class="kpi-sub">Meta do mês: ' + (meta === null ? '—' : meta + ' dias') + ' · <span style="padding:0 .4rem;border-radius:4px;background:' + cor.bg + ';color:' + cor.fg + ';font-weight:600">' + cor.nome + '</span></div></div>';
+  h += kpi('Subtarefas no estoque', idmeFmt(calc.n), 'Σ idades: ' + idmeFmt(calc.soma) + ' dias', '');
+  h += kpi('Mais antiga', pend.length ? idmeFmt(idmeIdade(pend[0], hoje)) + ' dias' : '—', pend.length ? 'ARO ' + idmeEsc(pend[0].protocolo) + ' · DER ' + fmtBR(pend[0].der) : '', 'bred');
+  h += kpi('AROs sem ROI no app', idmeFmt(avulsas.length), 'contam no IdME · cadastrar ROI', avulsas.length ? 'bamber' : '');
+  h += '</div>';
+
+  if (semNum.length) {
+    h += '<div class="card" style="margin-bottom:1rem;border-left:4px solid var(--amber)"><strong style="color:var(--amber)">' + semNum.length + ' ROI(s) pendente(s) sem Número da ARO</strong> <span style="font-size:13px;color:var(--gray)">— não entram no IdME até o número ser preenchido.</span><div style="display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.5rem">';
+    semNum.slice(0, 20).forEach(function (r) { h += '<button class="btn btn-sm btn-secondary" data-action="detail" data-id="' + idmeEsc(r.id) + '">ROI ' + idmeEsc(r.numero_roi) + ' · criada ' + fmtBR(r.data_criacao) + '</button>'; });
+    h += '</div></div>';
+  }
+
+  h += '<div class="card" style="margin-bottom:1rem"><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem;margin-bottom:.6rem"><strong style="color:var(--navy)">Estoque por faixa de tempo</strong><span style="font-size:12px;color:var(--gray)">Clique numa faixa para filtrar</span></div>';
+  h += '<div style="display:flex;height:14px;border-radius:999px;overflow:hidden;background:var(--gray-lt);margin-bottom:.75rem">';
+  var cont = {};
+  pend.forEach(function (i) { var k = idmeFaixa(idmeIdade(i, hoje)).k; cont[k] = (cont[k] || 0) + 1; });
+  IDME_FAIXAS.slice().reverse().forEach(function (fx) { var q = cont[fx.k] || 0; if (q) h += '<div title="' + fx.nome + ': ' + q + '" style="width:' + (q / pend.length * 100).toFixed(2) + '%;background:' + fx.bg + '"></div>'; });
+  h += '</div><div style="display:flex;flex-wrap:wrap;gap:.5rem">';
+  IDME_FAIXAS.slice().reverse().forEach(function (fx) {
+    var ativo = f.faixa === fx.k;
+    h += '<button class="btn btn-sm" onclick="idmeSetFiltro(\'faixa\',\'' + (ativo ? '' : fx.k) + '\')" style="background:' + (ativo ? fx.bg : 'var(--white)') + ';border:1.5px solid ' + fx.bg + ';color:var(--text)"><span style="width:10px;height:10px;border-radius:50%;background:' + fx.bg + ';display:inline-block"></span>' + fx.nome + ' <strong>' + (cont[fx.k] || 0) + '</strong></button>';
+  });
+  h += '</div></div>';
+
+  h += '<div class="card" style="margin-bottom:1rem;display:flex;flex-wrap:wrap;gap:.75rem;align-items:flex-end">';
+  h += '<label style="' + IDME_LBL + ';flex:1 1 220px">Buscar<input type="search" id="idme-busca" value="' + idmeEsc(f.busca) + '" placeholder="Nº da ARO, ROI, servidor…" onkeydown="if(event.key===\'Enter\')idmeSetFiltro(\'busca\',this.value)" style="' + IDME_INP + '"></label>';
+  h += '<label style="' + IDME_LBL + '">Servidor (do maior para o menor nº de AROs)<select onchange="idmeSetFiltro(\'servidor\',this.value)" style="' + IDME_INP + ';min-width:260px"><option value="">Todos (' + servs.length + ')</option>';
+  servs.forEach(function (s) { h += '<option value="' + idmeEsc(s) + '"' + (f.servidor === s ? ' selected' : '') + '>' + idmeEsc(s) + ' — ' + porServ[s] + '</option>'; });
+  h += '</select></label>';
+  h += '<label style="' + IDME_LBL + '">Cadastro<select onchange="idmeSetFiltro(\'vinculo\',this.value)" style="' + IDME_INP + '"><option value=""' + (!f.vinculo ? ' selected' : '') + '>Todas</option><option value="com"' + (f.vinculo === 'com' ? ' selected' : '') + '>Com ROI</option><option value="sem"' + (f.vinculo === 'sem' ? ' selected' : '') + '>Sem ROI</option></select></label>';
+  h += '<button class="btn btn-secondary btn-sm" onclick="idmeSetFiltro(\'busca\',document.getElementById(\'idme-busca\').value)">Buscar</button>';
+  if (f.busca || f.servidor || f.faixa || f.vinculo) h += '<button class="btn btn-secondary btn-sm" onclick="idmeLimparFiltros()">Limpar filtros</button>';
+  h += '</div>';
+
+  if (servs.length) {
+    h += '<div style="display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin-bottom:1rem"><span style="font-size:12px;font-weight:600;color:var(--gray);margin-right:.25rem">Mais AROs pendentes:</span>';
+    servs.slice(0, 8).forEach(function (s, ix) {
+      var on = f.servidor === s;
+      h += '<button class="btn btn-sm" onclick="idmeSetFiltro(\'servidor\',' + idmeEsc(JSON.stringify(on ? '' : s)) + ')" style="background:' + (on ? 'var(--navy)' : 'var(--white)') + ';color:' + (on ? 'var(--white)' : 'var(--navy)') + ';border:1px solid var(--gray-bd)">' + (ix + 1) + 'º ' + idmeEsc(s) + ' <strong>' + porServ[s] + '</strong></button>';
+    });
+    h += '</div>';
+  }
+
+  h += '<div class="card" style="padding:0;overflow-x:auto"><table class="roi-table" style="min-width:980px"><thead><tr>' +
+       '<th>#</th><th>Nº subtarefa ARO</th><th>DER</th><th>Tempo (hoje − DER)</th><th>ROI</th><th>Servidor</th><th>Etapa / responsável PAT</th><th>Providências</th><th></th></tr></thead><tbody>';
+  if (!lista.length) h += '<tr><td colspan="9" style="text-align:center;color:var(--gray);padding:2rem">' + (pend.length ? 'Nenhuma ARO com esses filtros.' : 'Nenhuma ARO no estoque.') + '</td></tr>';
+  lista.forEach(function (i, ix) {
+    var provs = (i.item && i.item.providencias) || [], nProv = provs.length, ultima = nProv ? provs[nProv - 1].texto : '';
+    h += '<tr><td style="color:var(--gray)">' + (ix + 1) + '</td>';
+    h += '<td><span class="roi-id">' + idmeEsc(i.protocolo) + '</span>' + (i.item && i.item.pendencias_pat ? '<div style="font-size:11.5px;color:var(--amber)">' + idmeEsc(i.item.pendencias_pat) + '</div>' : '') + '</td>';
+    h += '<td>' + fmtBR(i.der) + '</td><td>' + idmePill(idmeIdade(i, hoje)) + '</td>';
+    h += '<td>' + (i.roi ? '<button class="btn btn-sm btn-secondary" data-action="detail" data-id="' + idmeEsc(i.roi.id) + '">' + idmeEsc(i.roi.numero_roi) + '</button>'
+                         : '<button class="btn btn-sm" style="background:var(--amber-lt);color:var(--amber)" onclick="idmeVincular(' + idmeEsc(JSON.stringify(i.key)) + ')">Sem ROI · vincular</button>') + '</td>';
+    h += '<td style="max-width:200px;font-size:13px">' + idmeEsc(i.servidor) + '</td>';
+    h += '<td style="font-size:12.5px;max-width:180px">' + (i.roi && i.roi.aro ? idmeEsc(i.roi.aro.etapa || '') : '') + (i.item && i.item.responsavel_pat ? '<div style="color:var(--gray)">' + idmeEsc(i.item.responsavel_pat) + '</div>' : '') + '</td>';
+    h += '<td style="max-width:190px"><button class="btn btn-sm btn-secondary" onclick="idmeAbrirProvidencias(' + idmeEsc(JSON.stringify(i.key)) + ')">📝 ' + nProv + '</button>' +
+         (ultima ? '<div style="font-size:11.5px;color:var(--gray);margin-top:.2rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px" title="' + idmeEsc(ultima) + '">' + idmeEsc(ultima) + '</div>' : '') + '</td>';
+    h += '<td style="white-space:nowrap">';
+    if (i.roi) h += '<button class="btn btn-sm btn-secondary" data-action="detail" data-id="' + idmeEsc(i.roi.id) + '" title="A saída é registrada na baixa da ROI">Ir à baixa</button>';
+    else {
+      h += '<button class="btn btn-sm btn-secondary" onclick="idmeConcluirAvulsa(' + idmeEsc(JSON.stringify(i.key)) + ')">✓ Concluir</button>';
+      if (state.user && state.user.perfil === 'chefia') h += ' <button class="btn btn-sm" style="background:var(--red-lt);color:var(--red)" onclick="idmeRemover(' + idmeEsc(JSON.stringify(i.key)) + ')" aria-label="Remover do indicador">✕</button>';
+    }
+    h += '</td></tr>';
+  });
+  h += '</tbody><tfoot><tr style="background:var(--gray-lt)"><td colspan="3" style="font-weight:600;padding:.8rem .9rem">' + (lista.length === pend.length ? 'IdME ARO' : 'Média do filtro') + '</td>' +
+       '<td colspan="6" style="padding:.8rem .9rem"><strong style="font-size:15px;color:var(--navy)">' + idmeFmt(calcF.media, 1) + ' dias</strong> <span style="color:var(--gray);font-size:12.5px">= ' + idmeFmt(calcF.soma) + ' ÷ ' + idmeFmt(calcF.n) + '</span></td></tr></tfoot></table></div>';
+  h += idmeLegendaFaixas();
+  el.innerHTML = h;
+}
+function idmeSetFiltro(campo, valor) { IDME.filtros[campo] = valor || ''; renderIdme(); }
+function idmeLimparFiltros() { IDME.filtros = { busca: '', servidor: '', faixa: '', vinculo: '' }; renderIdme(); }
+
+function idmeConcluirAvulsa(key) {
+  var item = idmeAchar(key);
+  if (!item) return;
+  var resp = prompt('ARO ' + item.protocolo + ' (sem ROI no app)\n\nData de CONCLUSÃO no PAT (dd/mm/aaaa):', fmtBR(idmeHojeISO()));
+  if (resp === null) return;
+  var iso = idmeBRtoISO(resp);
+  if (!iso) { toast('Data inválida. Use dd/mm/aaaa.'); return; }
+  if (iso < item.der) { toast('A conclusão não pode ser anterior ao DER.'); return; }
+  item.status = 'concluida'; item.data_conclusao_pat = iso; item.data_baixa_app = idmeHojeISO();
+  idmeHist(item, 'Concluída no PAT em ' + fmtBR(iso));
+  idmeSalvarItem(item); idmeRegistrarResultadoDoMes();
+  toast('ARO ' + item.protocolo + ' saiu do estoque do IdME.');
+  renderIdme();
+}
+function idmeRemover(key) {
+  if (!state.user || state.user.perfil !== 'chefia') { toast('Apenas a Chefia pode remover.'); return; }
+  var item = idmeAchar(key);
+  if (!item) return;
+  if (!confirm('Remover a ARO ' + item.protocolo + ' do indicador?\n\nUse só para lançamento indevido. Para saída normal, use "Concluir".')) return;
+  IDME.items = IDME.items.filter(function (i) { return i !== item; });
+  _supa.from('idme_aro').delete().eq('id', Number(item.id)).then(function () {});
+  toast('Removida do indicador.');
+  renderIdme();
+}
+function idmeVincular(key) {
+  var item = idmeAchar(key);
+  if (!item) return;
+  var num = prompt('Vincular a ARO ' + item.protocolo + ' a uma ROI do app.\n\nInforme o número da ROI:');
+  if (!num) return;
+  var alvo = String(num).trim().toLowerCase();
+  var roi = (state.rois || []).find(function (r) { return String(r.numero_roi || '').trim().toLowerCase() === alvo; });
+  if (!roi) { toast('ROI ' + num + ' não encontrada.'); return; }
+  if (!roi.numero_aro || !String(roi.numero_aro).trim()) {
+    roi.numero_aro = item.protocolo;
+    addLog(roi, 'Número da ARO preenchido pelo IdME ARO', item.protocolo);
+    saveSingle(roi);
+  } else if (idmeNumARO(roi) !== item.protocolo) {
+    if (!confirm('A ROI ' + roi.numero_roi + ' já tem o Número da ARO ' + roi.numero_aro + '.\n\nVincular mesmo assim (sem alterar a ROI)?')) return;
+    item.roi_id_manual = roi.id;
+  }
+  idmeHist(item, 'Vinculada à ROI ' + roi.numero_roi);
+  idmeSalvarItem(item);
+  toast('ARO ' + item.protocolo + ' vinculada à ROI ' + roi.numero_roi + '.');
+  renderIdme();
+}
+function idmeAdicionarManual() {
+  if (!IDME.ok) { toast('Crie a tabela idme_aro no Supabase primeiro.'); return; }
+  var prot = prompt('ARO que está no PAT, mas sem ROI no app.\n\nNº da subtarefa de ARO:');
+  if (!prot) return;
+  var p = idmeNormProt(prot);
+  if (p.length < 5) { toast('Número inválido.'); return; }
+  if (idmeUniverso().some(function (x) { return x.key === p; })) { toast('Essa ARO já está no indicador.'); return; }
+  var der = idmeBRtoISO(prompt('DER da subtarefa (dd/mm/aaaa):') || '');
+  if (!der) { toast('DER inválido.'); return; }
+  var item = idmeGarantirItem(p);
+  item.der = der; item.status = 'pendente'; item.origem = 'manual';
+  idmeHist(item, 'Incluída manualmente (sem ROI)');
+  idmeSalvarItem(item); idmeRegistrarResultadoDoMes();
+  toast('ARO ' + p + ' incluída no indicador.');
+  renderIdme();
+}
+function idmeAbrirProvidencias(key) {
+  var rec = idmeUniverso().find(function (x) { return x.key === String(key); });
+  if (!rec) return;
+  var item = rec.item || { providencias: [] };
+  var h = '<div class="modal-hdr"><div class="modal-hdr-title">📝 Providências — ARO ' + idmeEsc(rec.protocolo) + '</div><button class="xbtn" onclick="idmeFecharModal()" aria-label="Fechar">✕</button></div><div class="modal-body">';
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.5rem;font-size:13px;margin-bottom:1rem">' +
+       '<div><div style="color:var(--gray);font-size:11.5px">DER</div>' + fmtBR(rec.der) + '</div><div><div style="color:var(--gray);font-size:11.5px">Tempo</div>' + idmePill(idmeIdade(rec)) + '</div>' +
+       '<div><div style="color:var(--gray);font-size:11.5px">ROI</div>' + (rec.roi ? idmeEsc(rec.roi.numero_roi) : 'sem ROI no app') + '</div><div><div style="color:var(--gray);font-size:11.5px">Servidor</div>' + idmeEsc(rec.servidor) + '</div></div>';
+  if (!rec.roi) h += '<label style="' + IDME_LBL + ';margin-bottom:1rem">Servidor / lotação<input id="idme-serv-ref" value="' + idmeEsc(item.servidor_ref || '') + '" style="' + IDME_INP + '"></label>';
+  var provs = item.providencias || [];
+  h += '<div style="max-height:280px;overflow:auto;display:flex;flex-direction:column;gap:.5rem;margin-bottom:1rem">';
+  if (!provs.length) h += '<div style="color:var(--gray);font-size:13px">Nenhuma providência registrada.</div>';
+  provs.slice().reverse().forEach(function (p) {
+    h += '<div style="background:var(--gray-lt);border-radius:var(--radius);padding:.6rem .8rem"><div style="font-size:11.5px;color:var(--gray);margin-bottom:.2rem">' + idmeEsc(p.data ? fmtBR(String(p.data).substring(0, 10)) : '') + ' · ' + idmeEsc(p.autor || '') + '</div><div style="font-size:13.5px;white-space:pre-wrap">' + idmeEsc(p.texto) + '</div></div>';
+  });
+  h += '</div><label style="' + IDME_LBL + '">Nova providência<textarea id="idme-prov-txt" rows="3" style="' + IDME_INP + '"></textarea></label></div>';
+  h += '<div class="modal-ftr"><button class="btn btn-secondary" onclick="idmeFecharModal()">Fechar</button><button class="btn btn-primary" onclick="idmeSalvarProvidencia(' + idmeEsc(JSON.stringify(rec.key)) + ')"' + (IDME.ok ? '' : ' disabled') + '>Salvar</button></div>';
+  idmeModal(h, 640);
+}
+function idmeSalvarProvidencia(key) {
+  var txt = document.getElementById('idme-prov-txt').value.trim();
+  var servEl = document.getElementById('idme-serv-ref');
+  var item = idmeGarantirItem(key), mudou = false;
+  if (servEl && servEl.value.trim() !== (item.servidor_ref || '')) { item.servidor_ref = servEl.value.trim(); mudou = true; }
+  if (txt) { item.providencias = item.providencias || []; item.providencias.push({ data: new Date().toISOString(), autor: state.user ? state.user.nome : '—', texto: txt }); mudou = true; }
+  if (mudou) { idmeSalvarItem(item); toast('Providências salvas.'); }
+  idmeFecharModal();
+  renderIdme();
+}
+
+// ─── conferência com a planilha do PAT ───
+var IDME_COLS = {
+  uo_tarefa: ['uo tarefa'], protocolo: ['protocolo'], cod: ['cód', 'cod'], der: ['der'],
+  atribuicao: ['atribuição respons.', 'atribuicao respons.'], ultima_mov: ['última mov.', 'ultima mov.'],
+  responsavel_pat: ['respons.'], uo: ['uo'], pendencias_pat: ['pendências', 'pendencias']
+};
+function idmeLerPlanilha(wb) {
+  for (var s = 0; s < wb.SheetNames.length; s++) {
+    var linhas = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[s]], { header: 1, raw: true, defval: null });
+    for (var r = 0; r < Math.min(linhas.length, 40); r++) {
+      var cab = (linhas[r] || []).map(function (c) { return String(c == null ? '' : c).trim().toLowerCase(); });
+      if (cab.indexOf('protocolo') === -1 || cab.indexOf('der') === -1) continue;
+      var idx = {};
+      Object.keys(IDME_COLS).forEach(function (k) { for (var a = 0; a < IDME_COLS[k].length; a++) { var p = cab.indexOf(IDME_COLS[k][a]); if (p !== -1) { idx[k] = p; break; } } });
+      var ultimaCab = 0;
+      cab.forEach(function (c, i) { if (c) ultimaCab = i; });
+      var out = [];
+      for (var i = r + 1; i < linhas.length; i++) {
+        var L = linhas[i] || [];
+        var prot = idmeNormProt(L[idx.protocolo]);
+        if (prot.length < 5) continue;
+        var cod = idx.cod !== undefined ? idmeNormProt(L[idx.cod]) : '';
+        if (cod && cod !== '13976') continue;
+        var der = idmeCelulaData(L[idx.der]);
+        if (!der) continue;
+        var notas = [];
+        for (var c = ultimaCab + 1; c < L.length; c++) {
+          var v = L[c];
+          if (v == null || typeof v === 'number') continue;
+          var t = String(v).trim();
+          if (!t || /^\d+\s*coment/i.test(t)) continue;
+          notas.push(t);
+        }
+        var resp = idx.responsavel_pat !== undefined ? L[idx.responsavel_pat] : null;
+        resp = resp && !/^file:|registrosPorServidor/i.test(String(resp)) ? String(resp).trim() : '';
+        out.push({ protocolo: prot, der: der, uo_tarefa: idx.uo_tarefa !== undefined ? (L[idx.uo_tarefa] || '') : '',
+          atribuicao: idx.atribuicao !== undefined ? idmeCelulaData(L[idx.atribuicao]) : null,
+          ultima_mov: idx.ultima_mov !== undefined ? idmeCelulaData(L[idx.ultima_mov]) : null,
+          responsavel_pat: resp, uo: idx.uo !== undefined && L[idx.uo] != null ? String(L[idx.uo]) : '',
+          pendencias_pat: idx.pendencias_pat !== undefined && L[idx.pendencias_pat] != null ? String(L[idx.pendencias_pat]).trim() : '',
+          notas: notas });
+      }
+      return { aba: wb.SheetNames[s], linhas: out };
+    }
+  }
+  return null;
+}
+function idmeServidorDaAnotacao(txt) {
+  var s = String(txt || '').split('(')[0].split(':')[0].split(',')[0].split('.')[0];
+  s = s.replace(/\s+/g, ' ').trim().toUpperCase();
+  return s.length > 60 ? s.substring(0, 60) : s;
+}
+function idmeImportarArquivo(input) {
+  var file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  if (!IDME.ok) { toast('Crie a tabela idme_aro no Supabase antes de conferir.'); return; }
+  var fr = new FileReader();
+  fr.onload = function (ev) {
+    try {
+      var lido = idmeLerPlanilha(XLSX.read(new Uint8Array(ev.target.result), { type: 'array', cellDates: false }));
+      if (!lido || !lido.linhas.length) { toast('Não encontrei as colunas Protocolo e DER na planilha.'); return; }
+      idmePrepararImportacao(lido, file.name);
+    } catch (e) { console.error(e); toast('Erro ao ler a planilha: ' + e.message); }
+  };
+  fr.readAsArrayBuffer(file);
+}
+function idmePrepararImportacao(lido, nomeArq) {
+  var roiPorARO = {};
+  (state.rois || []).forEach(function (r) { var a = idmeNumARO(r); if (a) roiPorARO[a] = r; });
+  var naPlanilha = {}, comROI = [], semROI = [], derDif = [], roiConcluida = [];
+  lido.linhas.forEach(function (l) {
+    naPlanilha[l.protocolo] = l;
+    var r = roiPorARO[l.protocolo];
+    var manual = IDME.items.find(function (i) { return idmeNormProt(i.protocolo) === l.protocolo && i.roi_id_manual; });
+    if (!r && manual) r = idmeAcharROI(manual.roi_id_manual);
+    if (!r) { semROI.push(l); return; }
+    comROI.push(l);
+    if (r.status === 'Concluido') roiConcluida.push({ l: l, r: r });
+    else if (r.data_criacao && r.data_criacao !== l.der) derDif.push({ l: l, r: r });
+  });
+  var foraPlanilha = (state.rois || []).filter(function (r) { var a = idmeNumARO(r); return r.status !== 'Concluido' && a && !naPlanilha[a]; });
+  var semNum = (state.rois || []).filter(function (r) { return r.status !== 'Concluido' && !idmeNumARO(r); });
+  var avulsasAusentes = IDME.items.filter(function (i) {
+    var p = idmeNormProt(i.protocolo);
+    return i.der && i.status !== 'concluida' && !roiPorARO[p] && !i.roi_id_manual && !naPlanilha[p];
+  });
+  IDME.importacao = { lido: lido, arquivo: nomeArq };
+
+  function lista(titulo, cor, itens, fmt) {
+    if (!itens.length) return '';
+    var t = '<div class="card" style="margin-top:.75rem;border-left:4px solid ' + cor + '"><strong style="color:var(--navy)">' + titulo + ' (' + itens.length + ')</strong><div style="max-height:160px;overflow:auto;font-size:13px;margin-top:.4rem">';
+    itens.forEach(function (x) { t += '<div style="padding:.2rem 0">' + fmt(x) + '</div>'; });
+    return t + '</div></div>';
+  }
+  var h = '<div class="modal-hdr"><div class="modal-hdr-title">📥 Conferência com a planilha do PAT</div><button class="xbtn" onclick="idmeFecharModal()" aria-label="Fechar">✕</button></div><div class="modal-body">';
+  h += '<div style="font-size:13px;color:var(--gray);margin-bottom:.75rem">' + idmeEsc(nomeArq) + ' · aba "' + idmeEsc(lido.aba) + '" · ' + lido.linhas.length + ' subtarefas de ARO</div>';
+  h += '<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr))">' +
+       kpi('Batem com ROIs', comROI.length, 'nº da ARO encontrado', 'bgreen') + kpi('Sem ROI no app', semROI.length, 'entram no IdME como avulsas', semROI.length ? 'bamber' : '') +
+       kpi('ROIs fora da planilha', foraPlanilha.length, 'pendentes no app', foraPlanilha.length ? 'bred' : '') + kpi('ROIs sem nº de ARO', semNum.length, 'pendentes', semNum.length ? 'bamber' : '') + '</div>';
+  h += '<div style="font-size:12.5px;color:var(--gray)">Ao confirmar: o DER da planilha passa a valer como oficial, as anotações das colunas sem título viram providências (só na primeira vez) e as AROs sem ROI entram no IdME.</div>';
+  h += lista('Na planilha, sem ROI no app', 'var(--amber)', semROI, function (l) { return '<span class="roi-id">' + idmeEsc(l.protocolo) + '</span> · DER ' + fmtBR(l.der) + ' · ' + idmePill(idmeDias(l.der, idmeHojeISO())) + (l.notas[0] ? ' · ' + idmeEsc(l.notas[0].substring(0, 50)) : ''); });
+  h += lista('ROIs pendentes cuja ARO não está na planilha (concluídas no PAT?)', 'var(--red)', foraPlanilha, function (r) { return 'ROI ' + idmeEsc(r.numero_roi) + ' · ARO <span class="roi-id">' + idmeEsc(r.numero_aro) + '</span> · ' + idmeEsc(idmeServNome(r)); });
+  h += lista('ROIs pendentes sem Número da ARO', 'var(--amber)', semNum, function (r) { return 'ROI ' + idmeEsc(r.numero_roi) + ' · criada ' + fmtBR(r.data_criacao) + ' · ' + idmeEsc(idmeServNome(r)); });
+  h += lista('DER diferente da Data de Criação da ROI', 'var(--blue)', derDif, function (x) { return 'ARO <span class="roi-id">' + idmeEsc(x.l.protocolo) + '</span> · planilha ' + fmtBR(x.l.der) + ' × ROI ' + fmtBR(x.r.data_criacao); });
+  h += lista('ROI concluída no app, mas ARO ainda pendente no PAT', 'var(--red)', roiConcluida, function (x) { return 'ROI ' + idmeEsc(x.r.numero_roi) + ' · ARO <span class="roi-id">' + idmeEsc(x.l.protocolo) + '</span>'; });
+  if (avulsasAusentes.length) {
+    h += '<div class="card" style="margin-top:.75rem"><strong style="color:var(--navy)">AROs sem ROI que não vieram nesta planilha</strong><div style="font-size:12.5px;color:var(--gray);margin:.25rem 0 .5rem">Marque as concluídas no PAT e informe a data.</div>';
+    h += '<label style="display:flex;align-items:center;gap:.5rem;font-size:13px;margin-bottom:.5rem">Data de conclusão no PAT <input type="date" id="idme-imp-data" value="' + idmeHojeISO() + '" style="padding:.35rem;border:1px solid var(--gray-bd);border-radius:var(--radius)"></label>';
+    avulsasAusentes.forEach(function (a) { h += '<label style="display:flex;gap:.5rem;align-items:center;padding:.2rem 0;font-size:13px"><input type="checkbox" class="idme-aus" value="' + idmeEsc(a.protocolo) + '"> <span class="roi-id">' + idmeEsc(a.protocolo) + '</span> · DER ' + fmtBR(a.der) + '</label>'; });
+    h += '</div>';
+  }
+  h += '</div><div class="modal-ftr"><button class="btn btn-secondary" onclick="idmeFecharModal()">Cancelar</button><button class="btn btn-primary" onclick="idmeConfirmarImportacao()">✓ Confirmar</button></div>';
+  idmeModal(h, 780);
+}
+async function idmeConfirmarImportacao() {
+  var imp = IDME.importacao;
+  if (!imp) return;
+  var agora = new Date().toISOString(), autor = state.user ? state.user.nome : '—', gravar = [];
+  imp.lido.linhas.forEach(function (l) {
+    var it = idmeAchar(l.protocolo), novo = !it;
+    it = idmeGarantirItem(l.protocolo);
+    it.der = l.der; it.uo_tarefa = l.uo_tarefa; it.atribuicao = l.atribuicao; it.ultima_mov = l.ultima_mov;
+    if (l.responsavel_pat) it.responsavel_pat = l.responsavel_pat;
+    it.uo = l.uo; it.pendencias_pat = l.pendencias_pat; it.na_planilha_em = agora.substring(0, 10);
+    if (!it.servidor_ref && l.notas.length) it.servidor_ref = idmeServidorDaAnotacao(l.notas[0]);
+    if (!it.notas_importadas && l.notas.length) {
+      it.providencias = (it.providencias || []).concat(l.notas.map(function (t) { return { data: agora, autor: 'Planilha PAT (' + autor + ')', texto: t }; }));
+      it.notas_importadas = true;
+    }
+    if (it.status === 'concluida' && !it.roi_id_manual) { it.status = 'pendente'; it.data_conclusao_pat = null; idmeHist(it, 'Voltou a constar como pendente na planilha ' + imp.arquivo); }
+    else if (!it.status) it.status = 'pendente';
+    if (novo) { it.origem = 'planilha'; idmeHist(it, 'Importada da planilha ' + imp.arquivo); }
+    gravar.push(it);
+  });
+  var marcadas = Array.prototype.slice.call(document.querySelectorAll('.idme-aus:checked')).map(function (c) { return c.value; });
+  var dEl = document.getElementById('idme-imp-data'), dataConc = dEl ? dEl.value : idmeHojeISO();
+  marcadas.forEach(function (p) {
+    var it = idmeAchar(p); if (!it) return;
+    it.status = 'concluida'; it.data_conclusao_pat = dataConc < it.der ? it.der : dataConc; it.data_baixa_app = idmeHojeISO();
+    idmeHist(it, 'Concluída no PAT em ' + fmtBR(it.data_conclusao_pat) + ' (ausente da planilha ' + imp.arquivo + ')');
+    gravar.push(it);
+  });
+  showLoading('Gravando conferência do IdME ARO...');
+  try { await idmeSalvarLote(gravar); toast('Conferência gravada: ' + imp.lido.linhas.length + ' AROs da planilha, ' + marcadas.length + ' saídas.'); }
+  catch (e) { console.error(e); toast('Erro ao gravar: ' + (e.message || e)); }
+  hideLoading();
+  IDME.importacao = null;
+  idmeFecharModal();
+  idmeRegistrarResultadoDoMes();
+  renderIdme();
+}
+function idmeExportarPlanilha() {
+  var hoje = idmeHojeISO(), pend = idmeOrdenar(idmePendentes()), calc = idmeCalcular(pend);
+  var rows = pend.map(function (i, ix) {
+    var d = idmeIdade(i, hoje), provs = (i.item && i.item.providencias) || [];
+    return { '#': ix + 1, 'Nº subtarefa ARO': i.protocolo, 'DER': fmtBR(i.der), 'Tempo (dias)': d, 'Faixa': idmeFaixa(d).nome,
+      'ROI': i.roi ? i.roi.numero_roi : '(sem ROI)', 'Servidor': i.servidor, 'Parecer': i.roi ? parecerLabel(i.roi.parecer) : '',
+      'Etapa': i.roi && i.roi.aro ? i.roi.aro.etapa || '' : '', 'Responsável no PAT': (i.item && i.item.responsavel_pat) || '',
+      'Última providência': provs.length ? provs[provs.length - 1].texto : '' };
+  });
+  rows.push({});
+  rows.push({ '#': '', 'Nº subtarefa ARO': 'IdME ARO (média)', 'DER': '', 'Tempo (dias)': calc.media === null ? '' : Math.round(calc.media * 10) / 10, 'Faixa': 'Σ ' + calc.soma + ' ÷ ' + calc.n });
+  var wb = XLSX.utils.book_new(), ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [{ wch: 5 }, { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 18 }, { wch: 18 }, { wch: 34 }, { wch: 34 }, { wch: 26 }, { wch: 22 }, { wch: 60 }];
+  XLSX.utils.book_append_sheet(wb, ws, 'IdME ARO ' + hoje.split('-').reverse().join('-'));
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(IDME_FAIXAS.slice().reverse().map(function (fx) {
+    var q = pend.filter(function (i) { return idmeFaixa(idmeIdade(i, hoje)).k === fx.k; }).length;
+    return { 'Faixa': fx.nome, 'Quantidade': q, '%': pend.length ? Math.round(q / pend.length * 1000) / 10 : 0 };
+  })), 'Por faixa');
+  XLSX.writeFile(wb, 'IdME_ARO_' + hoje + '.xlsx');
+}
+
+// ═══════════════════════════════════════════
+// VIEW: MAPA ESTRATÉGICO
+// ═══════════════════════════════════════════
+function idmeValorApp(cfg, mm, mesAtual, vivo) {
+  if (mm === mesAtual && vivo.media !== null) return { v: Math.round(vivo.media), o: 'ao vivo' };
+  if (cfg.fechamentos && cfg.fechamentos[mm]) return { v: Number(cfg.fechamentos[mm].valor), o: 'fechamento ' + fmtBR(cfg.fechamentos[mm].em) };
+  if (mm < mesAtual && cfg.resultados_auto && cfg.resultados_auto[mm]) return { v: Number(cfg.resultados_auto[mm].valor), o: 'app ' + fmtBR(cfg.resultados_auto[mm].em) };
+  return { v: null, o: '' };
+}
+function idmeSerieAno(ano) {
+  var cfg = IDME.cfg || IDME_CFG_PADRAO, mesAtual = idmeMesISO(idmeHojeISO()), vivo = idmeCalcular(idmePendentes());
+  return IDME_MESES.map(function (nome, ix) {
+    var mm = ano + '-' + String(ix + 1).padStart(2, '0');
+    var p = cfg.metas && cfg.metas[mm] != null && cfg.metas[mm] !== '' ? Number(cfg.metas[mm]) : null;
+    var app = idmeValorApp(cfg, mm, mesAtual, vivo), r = null, origem = '';
+    if (cfg.resultados && cfg.resultados[mm] != null && cfg.resultados[mm] !== '') { r = Number(cfg.resultados[mm]); origem = 'oficial'; }
+    else if (app.v !== null) { r = app.v; origem = app.o; }
+    return { mm: mm, nome: nome, p: p, r: r, origem: origem, app: app.v, appOrigem: app.o, futuro: mm > mesAtual };
+  });
+}
+function renderMapa() {
+  var el = document.getElementById('main-content');
+  if (!IDME.carregado) { el.innerHTML = '<div class="card">Carregando...</div>'; idmeLoad().then(renderMapa); return; }
+  var cfg = IDME.cfg || IDME_CFG_PADRAO, ano = IDME.ano, serie = idmeSerieAno(ano);
+  var chefia = state.user && state.user.perfil === 'chefia', edit = IDME.mapaEdit && chefia;
+  var comR = serie.filter(function (s) { return s.r !== null; });
+  var ultimo = comR.length ? comR[comR.length - 1] : null, penult = comR.length > 1 ? comR[comR.length - 2] : null;
+  var evol = ultimo && penult ? ultimo.r - penult.r : null;
+  var corU = ultimo ? idmeCorResultado(ultimo.r, ultimo.p) : null;
+  var atingidos = comR.filter(function (s) { return s.p !== null && s.r <= s.p; }).length;
+
+  var h = idmeAviso();
+  h += '<div style="background:var(--navy);color:#fff;border-radius:var(--radius-lg);padding:1.5rem 1.75rem;margin-bottom:1rem;display:flex;flex-wrap:wrap;gap:1.25rem;align-items:center;justify-content:space-between">';
+  h += '<div style="display:flex;align-items:center;gap:1.25rem"><div style="background:#E8590C;border-radius:10px;padding:.6rem .9rem;text-align:center;line-height:1.05"><div style="font-size:11px;letter-spacing:.08em;opacity:.9">CICLO</div><div style="font-size:22px;font-weight:700">2024<br>2027</div></div>';
+  h += '<div><div style="font-size:12px;letter-spacing:.12em;opacity:.75;text-transform:uppercase">Mapa estratégico · INSS</div><div style="font-size:24px;font-weight:700;line-height:1.2">IdME ARO</div><div style="font-size:13px;opacity:.85;max-width:560px">' + idmeEsc(cfg.indicador) + '</div></div></div>';
+  h += '<div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap"><label style="font-size:12px;color:#fff">Ano <select onchange="IDME.ano=Number(this.value);renderMapa()" style="margin-left:.35rem;padding:.4rem;border-radius:var(--radius);border:none;font-family:inherit">';
+  for (var a = 2026; a <= Math.max(2027, new Date().getFullYear()); a++) h += '<option' + (a === ano ? ' selected' : '') + '>' + a + '</option>';
+  h += '</select></label>';
+  if (chefia) h += edit ? '<button class="btn btn-sm" style="background:#fff;color:var(--navy)" onclick="idmeSalvarMapa()">💾 Salvar</button><button class="btn btn-sm" style="background:transparent;color:#fff;border:1px solid rgba(255,255,255,.4)" onclick="IDME.mapaEdit=false;renderMapa()">Cancelar</button>'
+                    : '<button class="btn btn-sm" style="background:transparent;color:#fff;border:1px solid rgba(255,255,255,.4)" onclick="IDME.mapaEdit=true;renderMapa()">✎ Metas e resultados</button>';
+  h += '<button class="btn btn-sm" style="background:#fff;color:var(--navy)" onclick="idmePDFMapa()">⬇ PDF</button></div></div>';
+
+  h += '<div class="card" style="margin-bottom:1rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem 1.5rem">';
+  [['Objetivo', 'objetivo'], ['Ação', 'acao'], ['Responsável', 'resp'], ['Unidade', 'unidade']].forEach(function (c) {
+    h += '<div><div style="font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--gray);margin-bottom:.2rem">' + c[0] + '</div>' +
+         (edit ? '<input id="mapa-' + c[1] + '" value="' + idmeEsc(cfg[c[1]]) + '" style="width:100%;' + IDME_INP + '">' : '<div style="font-size:13.5px;font-weight:500">' + idmeEsc(cfg[c[1]]) + '</div>') + '</div>';
+  });
+  h += '<div><div style="font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--gray);margin-bottom:.2rem">Polaridade</div><div style="font-size:13.5px;font-weight:500">▼ Quanto menor, melhor</div></div></div>';
+
+  h += '<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">';
+  h += '<div class="kpi" style="border-top:4px solid ' + (corU ? corU.fg : 'var(--gray-bd)') + '"><div class="kpi-lbl">Resultado mais recente' + (ultimo ? ' · ' + ultimo.nome + '/' + ano : '') + '</div><div class="kpi-val">' + (ultimo ? ultimo.r : '—') + ' <span style="font-size:14px;color:var(--gray);font-weight:500">dias</span></div><div class="kpi-sub">' + (ultimo ? (ultimo.origem === 'ao vivo' ? '● calculado ao vivo pelas ROIs' : 'fonte: ' + ultimo.origem) : '') + '</div></div>';
+  h += kpi('Meta do mês', ultimo && ultimo.p !== null ? ultimo.p + ' dias' : '—', ultimo && ultimo.p !== null ? (ultimo.r <= ultimo.p ? (ultimo.p - ultimo.r) + ' dias abaixo da meta' : (ultimo.r - ultimo.p) + ' dias acima da meta') : '', ultimo && ultimo.p !== null && ultimo.r <= ultimo.p ? 'bgreen' : 'bred');
+  h += kpi('Evolução no mês', evol === null ? '—' : (evol > 0 ? '▲ +' : evol < 0 ? '▼ ' : '■ ') + evol + ' dias', evol === null ? '' : evol < 0 ? 'melhorou em relação a ' + penult.nome : evol > 0 ? 'piorou em relação a ' + penult.nome : 'estável', evol !== null && evol <= 0 ? 'bgreen' : 'bamber');
+  h += kpi('Meses na meta', atingidos + ' de ' + comR.length, 'em ' + ano, '');
+  h += '</div>';
+
+  var TD = 'border-bottom:1px solid var(--gray-bd)';
+  h += '<div class="card" style="padding:0;overflow-x:auto;margin-bottom:1rem"><table style="width:100%;border-collapse:separate;border-spacing:0;min-width:1000px;font-size:13.5px">';
+  h += '<thead><tr style="background:var(--navy);color:#fff"><th style="text-align:left;padding:.7rem 1rem;font-weight:600;border-top-left-radius:var(--radius-lg)">Unidade</th><th style="padding:.7rem .5rem;font-weight:600">Evol.</th><th style="padding:.7rem .5rem"></th>';
+  serie.forEach(function (s, ix) { h += '<th style="padding:.7rem .4rem;font-weight:600;text-align:center' + (ix === 11 ? ';border-top-right-radius:var(--radius-lg)' : '') + '">' + s.nome + '</th>'; });
+  h += '</tr></thead><tbody>';
+  var seta = evol === null ? '<span style="color:var(--gray)">—</span>' : evol < 0 ? '<span title="Melhorou" style="display:inline-flex;width:30px;height:30px;border-radius:50%;background:#DCFCE7;color:#166534;align-items:center;justify-content:center;font-size:16px">↓</span>' : evol > 0 ? '<span title="Piorou" style="display:inline-flex;width:30px;height:30px;border-radius:50%;background:#FEE2E2;color:#991B1B;align-items:center;justify-content:center;font-size:16px">↑</span>' : '<span style="display:inline-flex;width:30px;height:30px;border-radius:50%;background:#F1F5F9;align-items:center;justify-content:center">→</span>';
+  h += '<tr><td rowspan="3" style="padding:.9rem 1rem;font-weight:600;color:var(--blue);' + TD + ';max-width:220px">' + idmeEsc(cfg.unidade) + '</td><td rowspan="3" style="text-align:center;' + TD + '">' + seta + '</td>';
+  h += '<td style="padding:.55rem .5rem;font-weight:700;color:var(--gray);text-align:center;' + TD + '" title="Meta">P</td>';
+  serie.forEach(function (s) { h += '<td style="text-align:center;padding:.55rem .3rem;' + TD + '">' + (edit ? '<input type="number" min="0" id="mapa-p-' + s.mm + '" value="' + (s.p === null ? '' : s.p) + '" style="width:58px;padding:.25rem;border:1px solid var(--gray-bd);border-radius:6px;text-align:center;font-family:inherit">' : (s.p === null ? '—' : s.p)) + '</td>'; });
+  h += '</tr><tr><td style="padding:.55rem .5rem;font-weight:700;color:var(--gray);text-align:center;' + TD + '" title="Resultado (oficial quando lançado; senão, o do app)">R</td>';
+  serie.forEach(function (s) {
+    var c = idmeCorResultado(s.r, s.p);
+    if (edit) {
+      var of = cfg.resultados && cfg.resultados[s.mm] != null ? cfg.resultados[s.mm] : '';
+      h += '<td style="text-align:center;padding:.4rem .3rem;' + TD + '"><input type="number" min="0" id="mapa-r-' + s.mm + '" value="' + of + '" placeholder="' + (s.app === null ? '' : s.app) + '" style="width:58px;padding:.25rem;border:1px solid var(--gray-bd);border-radius:6px;text-align:center;font-family:inherit"></td>';
+    } else if (s.futuro) h += '<td style="' + TD + '"></td>';
+    else h += '<td style="text-align:center;padding:.3rem;' + TD + '"><div title="' + c.nome + (s.origem ? ' · ' + s.origem : '') + '" style="position:relative;margin:0 auto;width:62px;padding:.45rem 0;border-radius:8px;background:' + c.bg + ';color:' + c.fg + ';font-weight:700">' + (s.r === null ? '—' : s.r) +
+              (s.origem === 'ao vivo' ? '<span aria-label="ao vivo" style="position:absolute;top:4px;right:5px;width:7px;height:7px;border-radius:50%;background:#2563EB"></span>' : '') + '</div></td>';
+  });
+  h += '</tr><tr><td style="padding:.45rem .5rem;font-weight:600;color:var(--gray);text-align:center;font-size:11.5px;' + TD + '" title="Valor calculado pelo app (fechamento automático no fim do mês)">App</td>';
+  serie.forEach(function (s) { h += '<td title="' + idmeEsc(s.appOrigem) + '" style="text-align:center;padding:.45rem .3rem;font-size:12px;color:var(--gray);' + TD + '">' + (s.futuro || s.app === null ? '' : s.app) + '</td>'; });
+  h += '</tr></tbody></table>';
+  if (edit) h += '<div style="padding:.75rem 1rem;font-size:12.5px;color:var(--gray)">R em branco = usa o valor do app. Preencha para fixar o resultado oficial do mês.</div>';
+  h += '</div>';
+  h += '<div style="display:flex;flex-wrap:wrap;gap:1rem;font-size:12px;color:var(--gray);margin-bottom:1rem;align-items:center">';
+  [['#BBF7D0', 'Meta atingida (R ≤ P)'], ['#FEF08A', 'Até 10% acima da meta'], ['#FECACA', 'Mais de 10% acima da meta'], ['#F1F5F9', 'Sem dado']].forEach(function (l) { h += '<span style="display:inline-flex;align-items:center;gap:.35rem"><span style="width:14px;height:14px;border-radius:4px;background:' + l[0] + ';border:1px solid #0001"></span>' + l[1] + '</span>'; });
+  h += '<span style="display:inline-flex;align-items:center;gap:.35rem"><span style="width:7px;height:7px;border-radius:50%;background:#2563EB"></span>ao vivo</span><span>· App = fechamento automático no último dia do mês</span></div>';
+  h += '<div class="card"><strong style="color:var(--navy)">Meta × resultado — ' + ano + '</strong><div style="position:relative;height:300px;margin-top:.5rem"><canvas id="chart-mapa"></canvas></div></div>';
+  el.innerHTML = h;
+  destroyChart('chart-mapa');
+  var cv = document.getElementById('chart-mapa');
+  if (cv && window.Chart) {
+    _charts['chart-mapa'] = new Chart(cv, { type: 'line', data: { labels: serie.map(function (s) { return s.nome; }), datasets: [
+      { label: 'Meta (P)', data: serie.map(function (s) { return s.p; }), borderColor: '#94A3B8', borderDash: [6, 4], pointRadius: 0, tension: .2, fill: false },
+      { label: 'Resultado (R)', data: serie.map(function (s) { return s.futuro ? null : s.r; }), borderColor: '#1A2744', backgroundColor: serie.map(function (s) { return idmeCorResultado(s.r, s.p).fg; }), pointRadius: 6, borderWidth: 3, tension: .25, spanGaps: true }
+    ] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { title: { display: true, text: 'dias' } } } } });
+  }
+}
+function idmeSalvarMapa() {
+  if (!state.user || state.user.perfil !== 'chefia') return;
+  var cfg = IDME.cfg, ano = IDME.ano;
+  ['objetivo', 'acao', 'resp', 'unidade'].forEach(function (k) { var e = document.getElementById('mapa-' + k); if (e) cfg[k] = e.value.trim(); });
+  cfg.metas = cfg.metas || {}; cfg.resultados = cfg.resultados || {};
+  for (var m = 1; m <= 12; m++) {
+    var mm = ano + '-' + String(m).padStart(2, '0'), p = document.getElementById('mapa-p-' + mm), r = document.getElementById('mapa-r-' + mm);
+    if (p) { if (p.value === '') delete cfg.metas[mm]; else cfg.metas[mm] = Number(p.value); }
+    if (r) { if (r.value === '') delete cfg.resultados[mm]; else cfg.resultados[mm] = Number(r.value); }
+  }
+  idmeSalvarCfg(); IDME.mapaEdit = false; toast('Mapa estratégico atualizado.'); renderMapa();
+}
+function idmePDFMapa() {
+  var cfg = IDME.cfg || IDME_CFG_PADRAO, ano = IDME.ano, serie = idmeSerieAno(ano);
+  var doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' }), W = 297;
+  doc.setFillColor(26, 39, 68); doc.rect(0, 0, W, 30, 'F');
+  doc.setFillColor(232, 89, 12); doc.roundedRect(10, 5, 22, 20, 2, 2, 'F');
+  doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text('2024', 21, 13, { align: 'center' }); doc.text('2027', 21, 20, { align: 'center' });
+  doc.setFontSize(18); doc.text('MAPA ESTRATÉGICO — IdME ARO', 38, 14);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text(doc.splitTextToSize(cfg.indicador, 240), 38, 20);
+  doc.setTextColor(30, 41, 59);
+  var y = 38;
+  [['Objetivo', cfg.objetivo], ['Ação', cfg.acao], ['Responsável', cfg.resp], ['Polaridade', 'Quanto menor, melhor']].forEach(function (l) { doc.setFont('helvetica', 'bold'); doc.text(l[0] + ':', 12, y); doc.setFont('helvetica', 'normal'); doc.text(String(l[1] || ''), 40, y); y += 5.5; });
+  y += 3;
+  var x0 = 12, colU = 62, colPR = 10, cw = (W - 24 - colU - colPR) / 12;
+  doc.setFillColor(26, 39, 68); doc.rect(x0, y, W - 24, 8, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
+  doc.text('Unidade', x0 + 2, y + 5.3);
+  serie.forEach(function (s, i) { doc.text(s.nome, x0 + colU + colPR + cw * i + cw / 2, y + 5.3, { align: 'center' }); });
+  y += 8; doc.setTextColor(30, 41, 59);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.text(doc.splitTextToSize(cfg.unidade, colU - 4), x0 + 2, y + 12.5); doc.setFontSize(9);
+  doc.text('P', x0 + colU + 3, y + 5.5); doc.text('R', x0 + colU + 3, y + 13.5); doc.setFontSize(7); doc.text('App', x0 + colU + 2, y + 21); doc.setFontSize(9);
+  doc.setFont('helvetica', 'normal');
+  serie.forEach(function (s, i) {
+    var cx = x0 + colU + colPR + cw * i;
+    doc.text(s.p === null ? '—' : String(s.p), cx + cw / 2, y + 5.5, { align: 'center' });
+    if (!s.futuro) {
+      var c = idmeCorResultado(s.r, s.p), bg = idmeHexRGB(c.bg), fg = idmeHexRGB(c.fg);
+      doc.setFillColor(bg[0], bg[1], bg[2]); doc.roundedRect(cx + 1.5, y + 9, cw - 3, 6.5, 1.5, 1.5, 'F');
+      doc.setTextColor(fg[0], fg[1], fg[2]); doc.setFont('helvetica', 'bold');
+      doc.text(s.r === null ? '—' : String(s.r) + (s.origem === 'ao vivo' ? '*' : ''), cx + cw / 2, y + 13.5, { align: 'center' });
+      doc.setTextColor(100, 116, 139); doc.setFont('helvetica', 'normal'); doc.setFontSize(8);
+      doc.text(s.app === null ? '' : String(s.app), cx + cw / 2, y + 21, { align: 'center' });
+      doc.setFontSize(9); doc.setTextColor(30, 41, 59);
+    }
+  });
+  doc.setDrawColor(226, 232, 240); doc.line(x0 + colU, y + 8, W - 12, y + 8); doc.line(x0 + colU, y + 17, W - 12, y + 17); doc.line(x0, y + 24, W - 12, y + 24);
+  y += 29;
+  doc.setFontSize(8); doc.setTextColor(100, 116, 139);
+  doc.text('Verde: R <= P · Amarelo: até 10% acima da meta · Vermelho: mais de 10% acima · * ao vivo em ' + fmtBR(idmeHojeISO()) + ' · App = fechamento automático mensal', x0, y);
+  y += 4;
+  var img = idmeChartImg('chart-mapa'); if (img) doc.addImage(img, 'PNG', x0, y, 175, 68);
+  doc.text('Gerado em ' + new Date().toLocaleString('pt-BR') + (state.user ? ' por ' + state.user.nome : '') + ' · SESTRD', x0, 202);
+  doc.save('Mapa_Estrategico_IdME_ARO_' + ano + '.pdf');
+}
+
+// ═══════════════════════════════════════════
+// RELATÓRIOS E ANÁLISES (Relatórios + Gráficos)
+// ═══════════════════════════════════════════
+var AN = { aba: 'geral', f: null, sort: { col: 'total', dir: -1 } };
+function anFiltrosPadrao() { return { ini: '', fim: '', servidor: '', parecer: '', tipo: '', etapa: '', cor: '', status: 'todas' }; }
+function anAbrir(aba, filtros) {
+  if (!AN.f) AN.f = anFiltrosPadrao();
+  if (filtros) Object.keys(filtros).forEach(function (k) { AN.f[k] = filtros[k]; });
+  AN.aba = aba || AN.aba;
+  showView('analises');
+}
+function anCor(r) { try { return getColor(r); } catch (e) { return ''; } }
+function anFiltrar(ignorar) {
+  var f = AN.f;
+  return (state.rois || []).filter(function (r) {
+    if (ignorar !== 'periodo' && f.ini && (!r.data_criacao || r.data_criacao < f.ini)) return false;
+    if (ignorar !== 'periodo' && f.fim && (!r.data_criacao || r.data_criacao > f.fim)) return false;
+    if (f.servidor && ignorar !== 'servidor' && idmeServNome(r) !== f.servidor) return false;
+    if (f.parecer && r.parecer !== f.parecer) return false;
+    if (f.tipo && r.tipo_revisao !== f.tipo) return false;
+    if (f.etapa && !(r.aro && r.aro.etapa === f.etapa)) return false;
+    if (f.cor) { var c = anCor(r); if (f.cor === 'x' ? (c !== 'x' && c !== 'xv') : c !== f.cor) return false; }
+    if (f.status === 'pendentes' && r.status === 'Concluido') return false;
+    if (f.status === 'concluidas' && r.status !== 'Concluido') return false;
+    return true;
+  });
+}
+function anDescreverFiltros() {
+  var f = AN.f, p = [];
+  if (f.ini || f.fim) p.push('Criação: ' + (f.ini ? fmtBR(f.ini) : 'início') + ' a ' + (f.fim ? fmtBR(f.fim) : 'hoje'));
+  if (f.servidor) p.push('Servidor: ' + f.servidor);
+  if (f.parecer) p.push('Parecer: ' + parecerLabel(f.parecer));
+  if (f.tipo) p.push('Tipo: ' + f.tipo);
+  if (f.etapa) p.push('Etapa: ' + f.etapa);
+  if (f.cor) p.push('Situação: ' + (f.cor === 'x' ? 'SEI aberto' : LABELS[f.cor]));
+  if (f.status !== 'todas') p.push(f.status === 'pendentes' ? 'Somente pendentes' : 'Somente concluídas');
+  return p.length ? p.join(' · ') : 'Sem filtros (todas as ROIs)';
+}
+function anSet(campo, valor) { AN.f[campo] = valor || ''; if (campo === 'status' && !valor) AN.f.status = 'todas'; renderAnalises(); }
+function anLimpar() { AN.f = anFiltrosPadrao(); renderAnalises(); }
+function anAtalhoNRC() { anAbrir('geral', { parecer: AN.f && AN.f.parecer === PARECER_NRC ? '' : PARECER_NRC }); }
+function anDistintos(fn) {
+  var m = {};
+  (state.rois || []).forEach(function (r) { var v = fn(r); if (v) m[v] = (m[v] || 0) + 1; });
+  return Object.keys(m).sort(function (a, b) { return m[b] - m[a] || a.localeCompare(b); }).map(function (k) { return { v: k, n: m[k] }; });
+}
+function anSelect(campo, rotulo, opcoes, atual, fmt) {
+  var h = '<label style="' + IDME_LBL + '">' + rotulo + '<select onchange="anSet(\'' + campo + '\',this.value)" style="' + IDME_INP + ';max-width:240px"><option value="">Todos</option>';
+  opcoes.forEach(function (o) { h += '<option value="' + idmeEsc(o.v) + '"' + (atual === o.v ? ' selected' : '') + '>' + idmeEsc(fmt ? fmt(o.v) : o.v) + (o.n !== undefined ? ' (' + o.n + ')' : '') + '</option>'; });
+  return h + '</select></label>';
+}
+// estatística por servidor
+function anPorServidor(rois) {
+  var m = {}, hoje = idmeHojeISO();
+  rois.forEach(function (r) {
+    var s = idmeServNome(r);
+    var x = m[s] || (m[s] = { servidor: s, total: 0, pend: 0, conc: 0, nrc: 0, nri: 0, rci: 0, ri: 0, atraso: 0, sei: 0, negadas: 0, somaIdade: 0, nIdade: 0, maisAntiga: null, somaBaixa: 0, nBaixa: 0 });
+    x.total++;
+    if (r.parecer === 'Nao ratifica a concessao') x.nrc++;
+    else if (r.parecer === 'Nao ratifica o indeferimento') x.nri++;
+    else if (r.parecer === 'Ratifica a concessao com indicativo de revisao') x.rci++;
+    else if (r.parecer === 'Ratifica o indeferimento') x.ri++;
+    (r.logs || []).forEach(function (l) { if (String(l.acao || '').indexOf('Baixa negada') === 0) x.negadas++; });
+    if (r.status === 'Concluido') {
+      x.conc++;
+      var b = idmeDataBaixaLog(r);
+      if (b && r.data_criacao) { x.somaBaixa += idmeDias(r.data_criacao, b); x.nBaixa++; }
+    } else {
+      x.pend++;
+      var c = anCor(r);
+      if (c === 'r' || c === 'xv') x.atraso++;
+      if (c === 'x' || c === 'xv') x.sei++;
+      if (r.data_criacao) { var d = idmeDias(r.data_criacao, hoje); x.somaIdade += d; x.nIdade++; if (x.maisAntiga === null || d > x.maisAntiga) x.maisAntiga = d; }
+    }
+  });
+  return Object.keys(m).map(function (k) {
+    var x = m[k];
+    x.idade = x.nIdade ? x.somaIdade / x.nIdade : null;
+    x.tempoBaixa = x.nBaixa ? x.somaBaixa / x.nBaixa : null;
+    return x;
+  });
+}
+var AN_COLS = [
+  ['servidor', 'Servidor', 'l'], ['total', 'Total'], ['pend', 'Pendentes'], ['conc', 'Concluídas'],
+  ['nrc', 'Não ratifica concessão'], ['nri', 'Não ratifica indeferim.'], ['rci', 'Ratifica c/ indicativo'], ['ri', 'Ratifica indeferim.'],
+  ['atraso', 'Em atraso'], ['sei', 'SEI aberto'], ['negadas', 'Baixas negadas'], ['idade', 'Idade média pend. (d)'], ['maisAntiga', 'Mais antiga (d)'], ['tempoBaixa', 'Tempo até baixa (d)']
+];
+function anOrdenar(col) { if (AN.sort.col === col) AN.sort.dir = -AN.sort.dir; else { AN.sort.col = col; AN.sort.dir = col === 'servidor' ? 1 : -1; } renderAnalises(); }
+function anServidoresOrdenados(rois) {
+  var lst = anPorServidor(rois), c = AN.sort.col, d = AN.sort.dir;
+  return lst.sort(function (a, b) {
+    var va = a[c], vb = b[c];
+    if (va === null) va = -1; if (vb === null) vb = -1;
+    if (typeof va === 'string') return d * va.localeCompare(vb);
+    return d * (va - vb) || b.total - a.total;
+  });
+}
+function anResumo(rois) {
+  var hoje = idmeHojeISO(), pend = rois.filter(function (r) { return r.status !== 'Concluido'; });
+  var s = { total: rois.length, pend: pend.length, conc: rois.length - pend.length, nrc: 0, nrcPend: 0, atraso: 0, sei: 0, somaBaixa: 0, nBaixa: 0 };
+  rois.forEach(function (r) {
+    if (r.parecer === PARECER_NRC) { s.nrc++; if (r.status !== 'Concluido') s.nrcPend++; }
+    if (r.status === 'Concluido') { var b = idmeDataBaixaLog(r); if (b && r.data_criacao) { s.somaBaixa += idmeDias(r.data_criacao, b); s.nBaixa++; } }
+    else { var c = anCor(r); if (c === 'r' || c === 'xv') s.atraso++; if (c === 'x' || c === 'xv') s.sei++; }
+  });
+  var ids = {}; rois.forEach(function (r) { ids[r.id] = 1; });
+  var recs = idmePendentes().filter(function (x) { return x.roi && ids[x.roi.id]; });
+  s.idme = idmeCalcular(recs).media;
+  s.tempoBaixa = s.nBaixa ? s.somaBaixa / s.nBaixa : null;
+  return s;
+}
+
+function renderAnalises() {
+  var el = document.getElementById('main-content');
+  if (!AN.f) AN.f = anFiltrosPadrao();
+  if (!IDME.carregado) { el.innerHTML = '<div class="card">Carregando...</div>'; idmeLoad().then(renderAnalises); return; }
+  var f = AN.f, rois = anFiltrar();
+  var h = '';
+  // filtros
+  h += '<div class="card" style="margin-bottom:.75rem;display:flex;flex-wrap:wrap;gap:.6rem;align-items:flex-end">';
+  h += '<label style="' + IDME_LBL + '">Criação de<input type="date" value="' + idmeEsc(f.ini) + '" onchange="anSet(\'ini\',this.value)" style="' + IDME_INP + '"></label>';
+  h += '<label style="' + IDME_LBL + '">até<input type="date" value="' + idmeEsc(f.fim) + '" onchange="anSet(\'fim\',this.value)" style="' + IDME_INP + '"></label>';
+  h += anSelect('servidor', 'Servidor (mais ROIs primeiro)', anDistintos(idmeServNome), f.servidor);
+  h += anSelect('parecer', 'Parecer', anDistintos(function (r) { return r.parecer; }), f.parecer, parecerLabel);
+  h += anSelect('tipo', 'Tipo de revisão', anDistintos(function (r) { return r.tipo_revisao; }), f.tipo);
+  h += anSelect('etapa', 'Etapa', anDistintos(function (r) { return r.aro && r.aro.etapa; }), f.etapa);
+  h += anSelect('cor', 'Situação', [{ v: 'v' }, { v: 'a' }, { v: 'r' }, { v: 'x' }, { v: 'c' }], f.cor, function (v) { return v === 'x' ? 'SEI aberto / expirado' : LABELS[v]; });
+  h += '<label style="' + IDME_LBL + '">Status<select onchange="anSet(\'status\',this.value)" style="' + IDME_INP + '"><option value="todas"' + (f.status === 'todas' ? ' selected' : '') + '>Todas</option><option value="pendentes"' + (f.status === 'pendentes' ? ' selected' : '') + '>Pendentes</option><option value="concluidas"' + (f.status === 'concluidas' ? ' selected' : '') + '>Concluídas</option></select></label>';
+  h += '<button class="btn btn-sm" onclick="anAtalhoNRC()" style="background:' + (f.parecer === PARECER_NRC ? 'var(--roxo)' : 'var(--roxo-lt)') + ';color:' + (f.parecer === PARECER_NRC ? '#fff' : 'var(--roxo)') + ';border:1px solid var(--roxo)">⚑ Não ratifica a concessão</button>';
+  h += '<button class="btn btn-secondary btn-sm" onclick="anLimpar()">Limpar</button>';
+  h += '</div>';
+  h += '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:1rem">';
+  h += '<div role="tablist" style="display:flex;flex-wrap:wrap;gap:.25rem;background:var(--gray-lt);padding:.25rem;border-radius:var(--radius)">';
+  [['geral', 'Visão geral'], ['tempos', 'Tempos e prazos'], ['meta', 'Meta do IdME'], ['servidor', 'Por servidor'], ['reinc', 'Reincidência'], ['equipe', 'Equipe SEST-RD'], ['es', 'Entradas e saídas (IdME)'], ['lista', 'Lista detalhada'], ['completo', 'Relatório completo']].forEach(function (t) {
+    var on = AN.aba === t[0];
+    h += '<button role="tab" aria-selected="' + on + '" class="btn btn-sm" onclick="AN.aba=\'' + t[0] + '\';renderAnalises()" style="background:' + (on ? 'var(--white)' : 'transparent') + ';color:' + (on ? 'var(--navy)' : 'var(--gray)') + ';font-weight:' + (on ? 600 : 500) + ';box-shadow:' + (on ? 'var(--shadow)' : 'none') + '">' + t[1] + '</button>';
+  });
+  h += '</div><div style="font-size:12.5px;color:var(--gray)">' + rois.length + ' ROI(s) · ' + idmeEsc(anDescreverFiltros()) + '</div></div>';
+
+  if (AN.aba === 'completo') {
+    renderRelatorio();
+    el.insertAdjacentHTML('afterbegin', h + '<div class="card" style="margin-bottom:1rem;background:var(--blue-lt);color:var(--blue);font-size:13px">Relatório completo no formato anterior (inclui ROs). Este bloco usa <strong>todos os dados</strong>, sem os filtros acima. Para relatórios filtrados, use as outras abas.</div>');
+    return;
+  }
+  var depois = null;
+  if (AN.aba === 'geral') { h += anHTMLGeral(rois); depois = function () { anGraficosGeral(rois); }; }
+  else if (AN.aba === 'servidor') h += anHTMLServidor(rois);
+  else if (AN.aba === 'tempos') { h += anHTMLTempos(rois); depois = function () { anGraficosTempos(rois); }; }
+  else if (AN.aba === 'meta') h += anHTMLMeta();
+  else if (AN.aba === 'reinc') h += anHTMLReinc(rois);
+  else if (AN.aba === 'equipe') { var rq = anFiltrar('periodo'); h += anHTMLEquipe(rq); depois = function () { anGraficosEquipe(rq); }; }
+  else if (AN.aba === 'lista') h += anHTMLLista(rois);
+  else if (AN.aba === 'es') { h += '<div id="an-es"></div>'; depois = function () { idmeRenderES(document.getElementById('an-es')); }; }
+  el.innerHTML = h;
+  if (depois) depois();
+}
+function anHTMLGeral(rois) {
+  var s = anResumo(rois), h = '';
+  h += '<div style="display:flex;justify-content:flex-end;gap:.5rem;margin-bottom:.75rem"><button class="btn btn-primary btn-sm" onclick="anPDF()">⬇ PDF (com filtros)</button><button class="btn btn-secondary btn-sm" onclick="anExcel()">⬇ Excel (com filtros)</button></div>';
+  h += '<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">';
+  h += kpi('ROIs', idmeFmt(s.total), s.pend + ' pendentes · ' + s.conc + ' concluídas', '');
+  h += '<div class="kpi broxo" style="cursor:pointer" onclick="anAtalhoNRC()" title="Filtrar por Não ratifica a concessão"><div class="kpi-lbl">Não ratifica a concessão</div><div class="kpi-val">' + idmeFmt(s.nrc) + '</div><div class="kpi-sub">' + s.nrcPend + ' pendentes</div></div>';
+  h += kpi('Em atraso', idmeFmt(s.atraso), 'abrir SEI ou SEI expirado', 'bred');
+  h += kpi('SEI aberto', idmeFmt(s.sei), 'pendentes', 'broxo');
+  h += kpi('IdME das pendentes', s.idme === null ? '—' : idmeFmt(s.idme, 1), 'dias (hoje − DER)', 'bamber');
+  h += kpi('Tempo médio até a baixa', s.tempoBaixa === null ? '—' : idmeFmt(s.tempoBaixa, 1), 'dias (concluídas)', 'bgreen');
+  h += '</div>';
+  var box = function (id, titulo, alt) { return '<div class="card"><strong style="color:var(--navy)">' + titulo + '</strong><div style="position:relative;height:' + (alt || 260) + 'px;margin-top:.5rem"><canvas id="' + id + '"></canvas></div></div>'; };
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:1rem;margin-bottom:1rem">';
+  h += box('an-c1', 'ROIs por parecer') + box('an-c2', 'Situação das pendentes') + box('an-c4', 'Entradas e saídas por mês: criadas × baixas e saldo (12 meses)') + box('an-c3', 'Pendentes por etapa');
+  h += '</div>';
+  h += '<div style="margin-bottom:1rem">' + box('an-c5', 'Ranking: servidores com mais ROIs (top 15)', 380) + '</div>';
+  var nrc = rois.filter(function (r) { return r.parecer === PARECER_NRC && r.status !== 'Concluido'; });
+  h += '<div class="card" style="padding:0;overflow-x:auto;border-top:4px solid var(--roxo)"><div style="padding:1rem 1.25rem;display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem"><strong style="color:var(--roxo)">⚑ Não ratifica a concessão — pendentes</strong><span style="font-size:13px;color:var(--gray)">' + nrc.length + '</span></div>';
+  h += anTabelaROIs(nrc, 50) + '</div>';
+  return h;
+}
+function anTabelaROIs(lista, limite) {
+  var hoje = idmeHojeISO();
+  var h = '<table class="roi-table" style="min-width:900px"><thead><tr><th>ROI</th><th>Nº ARO</th><th>Servidor</th><th>Parecer</th><th>Tipo</th><th>Etapa</th><th>Situação</th><th>Criação (DER)</th><th>Idade</th></tr></thead><tbody>';
+  if (!lista.length) h += '<tr><td colspan="9" style="text-align:center;color:var(--gray);padding:1.5rem">Nenhuma ROI.</td></tr>';
+  lista.slice(0, limite || lista.length).forEach(function (r) {
+    var c = anCor(r), fim = r.status === 'Concluido' ? (r.data_conclusao_pat || idmeDataBaixaLog(r)) : hoje;
+    h += '<tr data-action="detail" data-id="' + idmeEsc(r.id) + '"><td><span class="roi-id">' + idmeEsc(r.numero_roi) + '</span></td><td style="font-family:var(--mono);font-size:12.5px">' + idmeEsc(r.numero_aro || '—') + '</td><td>' + idmeEsc(idmeServNome(r)) + '</td>' +
+         '<td style="font-size:12.5px">' + idmeEsc(parecerLabel(r.parecer)) + '</td><td style="font-size:12.5px">' + idmeEsc(r.tipo_revisao || '') + '</td><td style="font-size:12.5px">' + idmeEsc(r.aro ? r.aro.etapa || '' : '') + '</td>' +
+         '<td>' + (c ? badge(c) : '') + '</td><td>' + fmtBR(r.data_criacao) + '</td><td>' + (r.data_criacao && fim ? idmePill(idmeDias(r.data_criacao, fim)) : '—') + '</td></tr>';
+  });
+  h += '</tbody></table>';
+  if (limite && lista.length > limite) h += '<div style="padding:.75rem 1.25rem;font-size:12.5px;color:var(--gray)">Mostrando ' + limite + ' de ' + lista.length + '. A lista completa está na aba "Lista detalhada" e no Excel.</div>';
+  return h;
+}
+function anGraficosGeral(rois) {
+  if (!window.Chart) return;
+  ['an-c1', 'an-c2', 'an-c3', 'an-c4', 'an-c5'].forEach(destroyChart);
+  var opt = { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } };
+  var par = anDistintosDe(rois, function (r) { return r.parecer; });
+  _charts['an-c1'] = new Chart(document.getElementById('an-c1'), { type: 'bar', data: { labels: par.map(function (p) { return parecerLabel(p.v); }), datasets: [{ label: 'ROIs', data: par.map(function (p) { return p.n; }), backgroundColor: par.map(function (p) { return p.v === PARECER_NRC ? '#6D28D9' : '#3B6FD4'; }), borderRadius: 4 }] }, options: Object.assign({}, opt, { indexAxis: 'y', plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true, ticks: { precision: 0 } } } }) });
+  var pend = rois.filter(function (r) { return r.status !== 'Concluido'; });
+  var cores = { v: '#1A7F4B', a: '#D97706', r: '#B91C1C', x: '#6D28D9', xv: '#4C1D95' }, cont = { v: 0, a: 0, r: 0, x: 0, xv: 0 };
+  pend.forEach(function (r) { var c = anCor(r); if (cont[c] !== undefined) cont[c]++; });
+  var ks = Object.keys(cont).filter(function (k) { return cont[k]; });
+  _charts['an-c2'] = new Chart(document.getElementById('an-c2'), { type: 'doughnut', data: { labels: ks.map(function (k) { return LABELS[k]; }), datasets: [{ data: ks.map(function (k) { return cont[k]; }), backgroundColor: ks.map(function (k) { return cores[k]; }) }] }, options: Object.assign({}, opt, { cutout: '60%' }) });
+  var et = anDistintosDe(pend, function (r) { return r.aro && r.aro.etapa; });
+  _charts['an-c3'] = new Chart(document.getElementById('an-c3'), { type: 'bar', data: { labels: et.map(function (e) { return e.v; }), datasets: [{ label: 'Pendentes', data: et.map(function (e) { return e.n; }), backgroundColor: '#1A2744', borderRadius: 4 }] }, options: Object.assign({}, opt, { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }) });
+  var meses = [], d = new Date(); d.setDate(1);
+  for (var i = 11; i >= 0; i--) { var x = new Date(d.getFullYear(), d.getMonth() - i, 1); meses.push(x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0')); }
+  var cri = meses.map(function (m) { return rois.filter(function (r) { return idmeMesISO(r.data_criacao) === m; }).length; });
+  var bai = meses.map(function (m) { return rois.filter(function (r) { return r.status === 'Concluido' && idmeMesISO(idmeDataBaixaLog(r)) === m; }).length; });
+  _charts['an-c4'] = new Chart(document.getElementById('an-c4'), { type: 'bar', data: { labels: meses.map(idmeMesLabel), datasets: [{ label: 'Criadas (DER)', data: cri, backgroundColor: '#F59E0B', borderRadius: 4 }, { label: 'Baixas', data: bai, backgroundColor: '#1A7F4B', borderRadius: 4 },
+    { type: 'line', label: 'Saldo (criadas − baixas)', data: cri.map(function (c, i) { return c - bai[i]; }), borderColor: '#B91C1C', backgroundColor: '#B91C1C', tension: .25, pointRadius: 3 }] }, options: Object.assign({}, opt, { scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }) });
+  var top = anPorServidor(rois).sort(function (a, b) { return b.total - a.total; }).slice(0, 15);
+  _charts['an-c5'] = new Chart(document.getElementById('an-c5'), { type: 'bar', data: { labels: top.map(function (t) { return t.servidor; }), datasets: [
+    { label: 'Pendentes', data: top.map(function (t) { return t.pend; }), backgroundColor: '#D97706', borderRadius: 3 },
+    { label: 'Concluídas', data: top.map(function (t) { return t.conc; }), backgroundColor: '#94A3B8', borderRadius: 3 },
+    { label: 'Não ratifica a concessão', data: top.map(function (t) { return t.nrc; }), backgroundColor: '#6D28D9', borderRadius: 3, stack: 'nrc' }
+  ] }, options: Object.assign({}, opt, { indexAxis: 'y', scales: { x: { stacked: true, beginAtZero: true, ticks: { precision: 0 } }, y: { stacked: true } },
+    onClick: function (e, els) { if (els.length) anAbrir('servidor', { servidor: top[els[0].index].servidor }); } }) });
+}
+function anDistintosDe(lista, fn) {
+  var m = {};
+  lista.forEach(function (r) { var v = fn(r); if (v) m[v] = (m[v] || 0) + 1; });
+  return Object.keys(m).sort(function (a, b) { return m[b] - m[a]; }).map(function (k) { return { v: k, n: m[k] }; });
+}
+function anHTMLServidor(rois) {
+  var base = AN.f.servidor ? anFiltrar('servidor') : rois;
+  var lst = anServidoresOrdenados(base), h = '';
+  h += '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem;margin-bottom:.75rem;align-items:center"><div style="font-size:13px;color:var(--gray)">' + lst.length + ' servidores · clique no cabeçalho para ordenar · clique no servidor para ver as ROIs</div><div style="display:flex;gap:.5rem"><button class="btn btn-primary btn-sm" onclick="anPDF()">⬇ PDF</button><button class="btn btn-secondary btn-sm" onclick="anExcel()">⬇ Excel</button></div></div>';
+  h += '<div class="card" style="padding:0;overflow-x:auto"><table class="roi-table" style="min-width:1400px"><thead><tr><th>#</th>';
+  AN_COLS.forEach(function (c) {
+    var on = AN.sort.col === c[0];
+    h += '<th style="cursor:pointer;white-space:normal;font-size:10.5px;padding:.6rem .5rem;' + (c[2] ? '' : 'text-align:right;') + (c[0] === 'nrc' ? 'color:var(--roxo);' : '') + '" onclick="anOrdenar(\'' + c[0] + '\')">' + c[1] + (on ? (AN.sort.dir < 0 ? ' ▼' : ' ▲') : '') + '</th>';
+  });
+  h += '</tr></thead><tbody>';
+  var tot = { total: 0, pend: 0, conc: 0, nrc: 0, nri: 0, rci: 0, ri: 0, atraso: 0, sei: 0, negadas: 0 };
+  lst.forEach(function (x, ix) {
+    Object.keys(tot).forEach(function (k) { tot[k] += x[k]; });
+    var sel = AN.f.servidor === x.servidor;
+    h += '<tr style="' + (sel ? 'background:var(--blue-lt)' : '') + '" onclick="anAbrir(\'lista\',{servidor:' + idmeEsc(JSON.stringify(x.servidor)) + '})"><td style="color:var(--gray)">' + (ix + 1) + 'º</td>';
+    AN_COLS.forEach(function (c) {
+      var v = x[c[0]];
+      if (c[0] === 'servidor') { h += '<td style="font-weight:600;color:var(--navy);min-width:260px;font-size:13px">' + idmeEsc(v) + '</td>'; return; }
+      var txt = v === null ? '—' : (c[0] === 'idade' || c[0] === 'tempoBaixa' ? idmeFmt(v, 0) : idmeFmt(v));
+      var st = 'text-align:right;';
+      if (c[0] === 'nrc' && v) st += 'color:var(--roxo);font-weight:700;';
+      if (c[0] === 'atraso' && v) st += 'color:var(--red);font-weight:700;';
+      if ((c[0] === 'idade' || c[0] === 'maisAntiga') && v !== null) { var fx = idmeFaixa(Math.round(v)); txt = '<span style="padding:.1rem .45rem;border-radius:999px;background:' + fx.bg + ';color:' + fx.fg + ';font-weight:600">' + txt + '</span>'; }
+      h += '<td style="' + st + '">' + txt + '</td>';
+    });
+    h += '</tr>';
+  });
+  h += '</tbody><tfoot><tr style="background:var(--gray-lt);font-weight:600"><td></td><td>Total</td>';
+  ['total', 'pend', 'conc', 'nrc', 'nri', 'rci', 'ri', 'atraso', 'sei', 'negadas'].forEach(function (k) { h += '<td style="text-align:right">' + idmeFmt(tot[k]) + '</td>'; });
+  h += '<td></td><td></td><td></td></tr></tfoot></table></div>';
+  return h;
+}
+function anHTMLLista(rois) {
+  var ord = rois.slice().sort(function (a, b) {
+    var pa = PRIORITY_ORDER[anCor(a)], pb = PRIORITY_ORDER[anCor(b)];
+    if (pa !== pb) return (pa === undefined ? 50 : pa) - (pb === undefined ? 50 : pb);
+    return String(a.data_criacao || '').localeCompare(String(b.data_criacao || ''));
+  });
+  return '<div style="display:flex;justify-content:flex-end;gap:.5rem;margin-bottom:.75rem"><button class="btn btn-secondary btn-sm" onclick="anExcel()">⬇ Excel (com filtros)</button></div>' +
+         '<div class="card" style="padding:0;overflow-x:auto">' + anTabelaROIs(ord, 400) + '</div>';
+}
+function anLinhaExcel(r) {
+  var c = anCor(r), b = r.status === 'Concluido' ? idmeDataBaixaLog(r) : null;
+  return { 'ROI': r.numero_roi, 'Nº ARO': r.numero_aro || '', 'Servidor': idmeServNome(r), 'Matrícula': r.aro ? r.aro.matricula || '' : '',
+    'Parecer': parecerLabel(r.parecer), 'Tipo': r.tipo_revisao || '', 'Etapa': r.aro ? r.aro.etapa || '' : '', 'Situação': c ? LABELS[c] : '',
+    'Status': r.status || '', 'Criação (DER)': fmtBR(r.data_criacao), 'Baixa no app': b ? fmtBR(b) : '', 'Conclusão PAT': r.data_conclusao_pat ? fmtBR(r.data_conclusao_pat) : '',
+    'Idade/tempo (dias)': r.data_criacao ? idmeDias(r.data_criacao, r.status === 'Concluido' ? (r.data_conclusao_pat || b || idmeHojeISO()) : idmeHojeISO()) : '',
+    'Processo SEI': r.sei && r.sei.numero ? r.sei.numero : '', 'NB': r.nb || '' };
+}
+function anExcel() {
+  var rois = anFiltrar(), s = anResumo(rois), wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([
+    { 'Item': 'Filtros', 'Valor': anDescreverFiltros() }, { 'Item': 'ROIs', 'Valor': s.total }, { 'Item': 'Pendentes', 'Valor': s.pend }, { 'Item': 'Concluídas', 'Valor': s.conc },
+    { 'Item': 'Não ratifica a concessão', 'Valor': s.nrc }, { 'Item': 'Não ratifica a concessão (pendentes)', 'Valor': s.nrcPend }, { 'Item': 'Em atraso', 'Valor': s.atraso },
+    { 'Item': 'SEI aberto', 'Valor': s.sei }, { 'Item': 'IdME das pendentes (dias)', 'Valor': s.idme === null ? '' : Math.round(s.idme * 10) / 10 },
+    { 'Item': 'Tempo médio até a baixa (dias)', 'Valor': s.tempoBaixa === null ? '' : Math.round(s.tempoBaixa * 10) / 10 }, { 'Item': 'Gerado em', 'Valor': new Date().toLocaleString('pt-BR') }
+  ]), 'Resumo');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(anPorServidor(rois).sort(function (a, b) { return b.total - a.total; }).map(function (x, i) {
+    return { 'Ranking': i + 1, 'Servidor': x.servidor, 'Total': x.total, 'Pendentes': x.pend, 'Concluídas': x.conc, 'Não ratifica a concessão': x.nrc, 'Não ratifica o indeferimento': x.nri,
+      'Ratifica c/ indicativo': x.rci, 'Ratifica o indeferimento': x.ri, 'Em atraso': x.atraso, 'SEI aberto': x.sei, 'Baixas negadas': x.negadas,
+      'Idade média pendentes (d)': x.idade === null ? '' : Math.round(x.idade), 'Mais antiga (d)': x.maisAntiga === null ? '' : x.maisAntiga, 'Tempo médio até baixa (d)': x.tempoBaixa === null ? '' : Math.round(x.tempoBaixa) };
+  })), 'Por servidor');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rois.map(anLinhaExcel)), 'ROIs');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rois.filter(function (r) { return r.parecer === PARECER_NRC; }).map(anLinhaExcel)), 'Não ratifica a concessão');
+  anExcelExtras(wb, rois);
+  XLSX.writeFile(wb, 'SESTRD_relatorio_' + idmeHojeISO() + '.xlsx');
+}
+function anPDF() {
+  var rois = anFiltrar(), s = anResumo(rois);
+  var doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' }), W = 297, y;
+  function cab(titulo) {
+    doc.setFillColor(26, 39, 68); doc.rect(0, 0, W, 20, 'F');
+    doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(13); doc.text('SESTRD — ' + titulo, 12, 9);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.text(doc.splitTextToSize('Filtros: ' + anDescreverFiltros(), 270)[0], 12, 15);
+    doc.setTextColor(30, 41, 59); y = 28;
+    return y;
+  }
+  cab('Relatórios e Análises');
+  var kp = [['ROIs', s.total], ['Pendentes', s.pend], ['Concluídas', s.conc], ['Não ratifica concessão', s.nrc + ' (' + s.nrcPend + ' pend.)'], ['Em atraso', s.atraso], ['SEI aberto', s.sei], ['IdME pendentes', s.idme === null ? '—' : idmeFmt(s.idme, 1) + ' d'], ['Até a baixa', s.tempoBaixa === null ? '—' : idmeFmt(s.tempoBaixa, 1) + ' d']];
+  var bw = (W - 24 - 7 * 3) / 8;
+  kp.forEach(function (k, i) {
+    var x = 12 + i * (bw + 3);
+    doc.setDrawColor(226, 232, 240); doc.setFillColor(i === 3 ? 237 : 248, i === 3 ? 233 : 250, i === 3 ? 254 : 252); doc.roundedRect(x, y, bw, 17, 2, 2, 'FD');
+    doc.setFontSize(7.5); doc.setTextColor(100, 116, 139); doc.text(k[0], x + 2.5, y + 5);
+    doc.setFontSize(12); doc.setFont('helvetica', 'bold'); doc.setTextColor(i === 3 ? 109 : 26, i === 3 ? 40 : 39, i === 3 ? 217 : 68); doc.text(String(k[1]), x + 2.5, y + 13);
+    doc.setFont('helvetica', 'normal');
+  });
+  doc.setTextColor(30, 41, 59); y += 23;
+  var imgs = [['an-c1', 'ROIs por parecer'], ['an-c2', 'Situação das pendentes'], ['an-c4', 'Criadas × baixas'], ['an-c3', 'Pendentes por etapa']];
+  var tem = imgs.some(function (i) { return document.getElementById(i[0]); });
+  if (tem) {
+    imgs.forEach(function (im, i) {
+      var img = idmeChartImg(im[0]); if (!img) return;
+      var x = 12 + (i % 2) * 138, yy = y + Math.floor(i / 2) * 76;
+      doc.setFontSize(9); doc.setFont('helvetica', 'bold'); doc.text(im[1], x, yy); doc.setFont('helvetica', 'normal');
+      doc.addImage(img, 'PNG', x, yy + 2, 130, 68);
+    });
+  } else { doc.setFontSize(9); doc.setTextColor(100, 116, 139); doc.text('(Abra a aba "Visão geral" antes de gerar o PDF para incluir os gráficos.)', 12, y); doc.setTextColor(30, 41, 59); }
+  // ranking por servidor
+  doc.addPage(); cab('Ranking por servidor');
+  var cols = [['#', 12, 'l'], ['Servidor', 20, 'l'], ['Total', 110], ['Pend.', 126], ['Concl.', 142], ['Não rat. conc.', 166], ['Não rat. indef.', 190], ['Em atraso', 210], ['SEI', 226], ['Neg.', 240], ['Idade méd.', 262], ['Até baixa', 284]];
+  function linhaCab() { doc.setFillColor(241, 245, 249); doc.rect(10, y - 4, W - 20, 6, 'F'); doc.setFont('helvetica', 'bold'); doc.setFontSize(8); cols.forEach(function (c) { doc.text(c[0], c[1], y, c[2] ? {} : { align: 'right' }); }); doc.setFont('helvetica', 'normal'); y += 6; }
+  linhaCab();
+  anPorServidor(rois).sort(function (a, b) { return b.total - a.total; }).forEach(function (x, i) {
+    if (y > 196) { doc.addPage(); cab('Ranking por servidor (cont.)'); linhaCab(); }
+    var v = [String(i + 1), doc.splitTextToSize(x.servidor, 86)[0], x.total, x.pend, x.conc, x.nrc, x.nri, x.atraso, x.sei, x.negadas, x.idade === null ? '—' : Math.round(x.idade), x.tempoBaixa === null ? '—' : Math.round(x.tempoBaixa)];
+    if (x.nrc) { doc.setFillColor(237, 233, 254); doc.rect(150, y - 3.6, 18, 5, 'F'); }
+    cols.forEach(function (c, k) { doc.text(String(v[k]), c[1], y, c[2] ? {} : { align: 'right' }); });
+    y += 5;
+  });
+  doc.addPage(); anPDFExtras(doc, rois, function (t) { var yy = cab(t); return yy; });
+  // seção não ratifica a concessão
+  var nrc = rois.filter(function (r) { return r.parecer === PARECER_NRC; });
+  doc.addPage(); cab('Não ratifica a concessão');
+  doc.setFontSize(10); doc.setFont('helvetica', 'bold'); doc.setTextColor(109, 40, 217);
+  doc.text(nrc.length + ' ROI(s) · ' + nrc.filter(function (r) { return r.status !== 'Concluido'; }).length + ' pendente(s)', 12, y); doc.setTextColor(30, 41, 59); y += 7;
+  var c2 = [['ROI', 12], ['Nº ARO', 46], ['Servidor', 80], ['Etapa', 150], ['Situação', 205], ['Criação', 232], ['Idade', 256], ['Status', 270]];
+  function cab2() { doc.setFillColor(241, 245, 249); doc.rect(10, y - 4, W - 20, 6, 'F'); doc.setFont('helvetica', 'bold'); doc.setFontSize(8); c2.forEach(function (c) { doc.text(c[0], c[1], y); }); doc.setFont('helvetica', 'normal'); y += 6; }
+  cab2();
+  nrc.sort(function (a, b) { return (a.status === 'Concluido') - (b.status === 'Concluido') || String(a.data_criacao).localeCompare(String(b.data_criacao)); }).forEach(function (r) {
+    if (y > 196) { doc.addPage(); cab('Não ratifica a concessão (cont.)'); cab2(); }
+    var c = anCor(r), fim = r.status === 'Concluido' ? (r.data_conclusao_pat || idmeDataBaixaLog(r)) : idmeHojeISO();
+    var v = [String(r.numero_roi || ''), String(r.numero_aro || '—'), doc.splitTextToSize(idmeServNome(r), 66)[0], doc.splitTextToSize(r.aro ? r.aro.etapa || '' : '', 52)[0], c ? LABELS[c] : '', fmtBR(r.data_criacao), r.data_criacao && fim ? idmeDias(r.data_criacao, fim) + ' d' : '—', r.status === 'Concluido' ? 'Concluída' : 'Pendente'];
+    c2.forEach(function (cc, k) { doc.text(v[k], cc[1], y); });
+    y += 5;
+  });
+  var n = doc.getNumberOfPages();
+  for (var p = 1; p <= n; p++) { doc.setPage(p); doc.setFontSize(7.5); doc.setTextColor(100, 116, 139); doc.text('Gerado em ' + new Date().toLocaleString('pt-BR') + (state.user ? ' por ' + state.user.nome : '') + ' · página ' + p + '/' + n, 12, 204); }
+  doc.save('SESTRD_relatorio_' + idmeHojeISO() + '.pdf');
+}
+
+// ─── Entradas e saídas (aba de Relatórios e Análises) ───
+function idmeUniversoFiltrado() {
+  var f = AN.f || anFiltrosPadrao();
+  var comFiltroROI = f.servidor || f.parecer || f.tipo || f.etapa;
+  return idmeUniverso().filter(function (x) {
+    if (!x.roi) return !comFiltroROI || (f.servidor && x.servidor === f.servidor && !f.parecer && !f.tipo && !f.etapa);
+    var r = x.roi;
+    if (f.servidor && x.servidor !== f.servidor) return false;
+    if (f.parecer && r.parecer !== f.parecer) return false;
+    if (f.tipo && r.tipo_revisao !== f.tipo) return false;
+    if (f.etapa && !(r.aro && r.aro.etapa === f.etapa)) return false;
+    return true;
+  });
+}
+function idmeDadosES() {
+  var hoje = idmeHojeISO(), f = AN.f || anFiltrosPadrao();
+  var ini = f.ini || (new Date().getFullYear() + '-01-01'), fim = f.fim || hoje;
+  var univ = idmeUniversoFiltrado();
+  var entradas = univ.filter(function (i) { return i.der >= ini && i.der <= fim; });
+  var saidas = univ.filter(function (i) { return i.status === 'concluida' && i.data_conclusao_pat && i.data_conclusao_pat >= ini && i.data_conclusao_pat <= fim; });
+  entradas.sort(function (a, b) { return a.der < b.der ? 1 : a.der > b.der ? -1 : 0; });
+  saidas.sort(function (a, b) { return a.data_conclusao_pat < b.data_conclusao_pat ? 1 : -1; });
+  var soma = 0; saidas.forEach(function (i) { soma += idmeIdade(i); });
+  var meses = [], cur = ini.substring(0, 7), ult = fim.substring(0, 7), g = 0;
+  while (cur <= ult && g < 120) { meses.push(cur); var y = Number(cur.substring(0, 4)), m = Number(cur.substring(5, 7)) + 1; if (m > 12) { m = 1; y++; } cur = y + '-' + String(m).padStart(2, '0'); g++; }
+  return { ini: ini, fim: fim, hoje: hoje, entradas: entradas, saidas: saidas, aprox: saidas.filter(function (i) { return i.saida_aprox; }).length,
+    porMes: meses.map(function (mm) { return { mes: mm, e: entradas.filter(function (i) { return idmeMesISO(i.der) === mm; }).length, s: saidas.filter(function (i) { return idmeMesISO(i.data_conclusao_pat) === mm; }).length }; }),
+    estoqueIni: idmeEstoqueEm(univ, idmeDiaAnterior(ini)).length, estoqueFim: idmeEstoqueEm(univ, fim > hoje ? hoje : fim).length,
+    tempoMedioSaida: saidas.length ? soma / saidas.length : null };
+}
+function idmeRenderES(el) {
+  var d = idmeDadosES(), h = '';
+  h += '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;margin-bottom:.75rem;align-items:center"><div style="font-size:12.5px;color:var(--gray)">Período ' + fmtBR(d.ini) + ' a ' + fmtBR(d.fim) + (AN.f.ini || AN.f.fim ? '' : ' (ano corrente — ajuste em "Criação de/até")') + ' · Entrada = DER · Saída = conclusão no PAT</div>' +
+       '<div style="display:flex;gap:.5rem"><button class="btn btn-secondary btn-sm" onclick="idmeExportarES()">⬇ Excel</button><button class="btn btn-secondary btn-sm" onclick="idmePDFES()">⬇ PDF</button></div></div>';
+  h += '<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">';
+  h += kpi('Estoque no início', d.estoqueIni, 'em ' + fmtBR(idmeDiaAnterior(d.ini)), '');
+  h += kpi('Entradas', d.entradas.length, 'DER no período', 'bamber');
+  h += kpi('Saídas', d.saidas.length, d.aprox ? d.aprox + ' pela data da baixa (antigas)' : 'concluídas no PAT', 'bgreen');
+  var saldo = d.entradas.length - d.saidas.length;
+  h += kpi('Saldo', (saldo > 0 ? '+' : '') + saldo, saldo > 0 ? 'estoque cresceu' : 'estoque caiu ou estável', saldo > 0 ? 'bred' : 'bgreen');
+  h += kpi('Estoque no fim', d.estoqueFim, 'em ' + fmtBR(d.fim > d.hoje ? d.hoje : d.fim), '');
+  h += kpi('Tempo médio até a saída', d.tempoMedioSaida === null ? '—' : idmeFmt(d.tempoMedioSaida, 1), 'dias (conclusão − DER)', '');
+  h += '</div>';
+  h += '<div class="card" style="margin-bottom:1rem"><strong style="color:var(--navy)">Entradas × saídas por mês</strong><div style="position:relative;height:260px;margin-top:.5rem"><canvas id="chart-es"></canvas></div></div>';
+  function tabela(titulo, lista, ehSaida) {
+    var t = '<div class="card" style="padding:0;margin-bottom:1rem;overflow-x:auto"><div style="padding:1rem 1.25rem;border-bottom:1px solid var(--gray-bd);display:flex;justify-content:space-between"><strong style="color:var(--navy)">' + titulo + '</strong><span style="color:var(--gray);font-size:13px">' + lista.length + '</span></div>';
+    t += '<table class="roi-table" style="min-width:860px"><thead><tr><th>Nº subtarefa ARO</th><th>ROI</th><th>Servidor</th><th>Entrada (DER)</th><th>Saída (conclusão PAT)</th><th>Tempo (data atualiz. − DER)</th>' + (ehSaida ? '<th>Baixa no app</th>' : '<th>Situação</th>') + '</tr></thead><tbody>';
+    if (!lista.length) t += '<tr><td colspan="7" style="text-align:center;color:var(--gray);padding:1.5rem">Nada no período.</td></tr>';
+    lista.forEach(function (i) {
+      t += '<tr><td><span class="roi-id">' + idmeEsc(i.protocolo) + '</span></td><td>' + (i.roi ? '<button class="btn btn-sm btn-secondary" data-action="detail" data-id="' + idmeEsc(i.roi.id) + '">' + idmeEsc(i.roi.numero_roi) + '</button>' : '<span style="color:var(--gray)">sem ROI</span>') + '</td>' +
+           '<td style="max-width:220px">' + idmeEsc(i.servidor) + '</td><td>' + fmtBR(i.der) + '</td><td>' + (i.data_conclusao_pat ? fmtBR(i.data_conclusao_pat) + (i.saida_aprox ? ' <span title="Baixa anterior à nova regra: usada a data da baixa no app" style="color:var(--gray)">*</span>' : '') : '—') + '</td><td>' + idmePill(idmeIdade(i)) + '</td>' +
+           '<td>' + (ehSaida ? (i.data_baixa_app ? fmtBR(i.data_baixa_app) : '—') : (i.status === 'concluida' ? '<span class="badge bz">Concluída</span>' : '<span class="badge bb">No estoque</span>')) + '</td></tr>';
+    });
+    return t + '</tbody></table></div>';
+  }
+  h += tabela('Saídas no período', d.saidas, true) + tabela('Entradas no período', d.entradas, false);
+  if (d.aprox) h += '<div style="font-size:12px;color:var(--gray)">* Saídas registradas antes desta versão: como não havia a data de conclusão no PAT, foi usada a data da baixa no app.</div>';
+  h += idmeLegendaFaixas();
+  el.innerHTML = h;
+  destroyChart('chart-es');
+  var cv = document.getElementById('chart-es');
+  if (cv && window.Chart) _charts['chart-es'] = new Chart(cv, { type: 'bar', data: { labels: d.porMes.map(function (p) { return idmeMesLabel(p.mes); }), datasets: [
+    { label: 'Entradas (DER)', data: d.porMes.map(function (p) { return p.e; }), backgroundColor: '#F59E0B', borderRadius: 4 },
+    { label: 'Saídas (conclusão PAT)', data: d.porMes.map(function (p) { return p.s; }), backgroundColor: '#1A7F4B', borderRadius: 4 }
+  ] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } } });
+}
+function idmeLinhaES(i, tipo) {
+  var t = idmeIdade(i);
+  return { 'Movimento': tipo, 'Nº subtarefa ARO': i.protocolo, 'ROI': i.roi ? i.roi.numero_roi : '(sem ROI)', 'Servidor': i.servidor, 'Entrada (DER)': fmtBR(i.der),
+    'Saída (conclusão PAT)': i.data_conclusao_pat ? fmtBR(i.data_conclusao_pat) + (i.saida_aprox ? ' *' : '') : '', 'Tempo (dias)': t, 'Faixa': idmeFaixa(t).nome, 'Baixa no app': i.data_baixa_app ? fmtBR(i.data_baixa_app) : '' };
+}
+function idmeExportarES() {
+  var d = idmeDadosES(), wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([
+    { 'Indicador': 'Período', 'Valor': fmtBR(d.ini) + ' a ' + fmtBR(d.fim) }, { 'Indicador': 'Filtros', 'Valor': anDescreverFiltros() },
+    { 'Indicador': 'Estoque no início', 'Valor': d.estoqueIni }, { 'Indicador': 'Entradas', 'Valor': d.entradas.length }, { 'Indicador': 'Saídas', 'Valor': d.saidas.length },
+    { 'Indicador': 'Saldo', 'Valor': d.entradas.length - d.saidas.length }, { 'Indicador': 'Estoque no fim', 'Valor': d.estoqueFim },
+    { 'Indicador': 'Tempo médio até a saída (dias)', 'Valor': d.tempoMedioSaida === null ? '' : Math.round(d.tempoMedioSaida * 10) / 10 }
+  ]), 'Resumo');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.porMes.map(function (p) { return { 'Mês': idmeMesLabel(p.mes), 'Entradas': p.e, 'Saídas': p.s, 'Saldo': p.e - p.s }; })), 'Por mês');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.saidas.map(function (i) { return idmeLinhaES(i, 'Saída'); })), 'Saídas');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(d.entradas.map(function (i) { return idmeLinhaES(i, 'Entrada'); })), 'Entradas');
+  XLSX.writeFile(wb, 'IdME_ARO_entradas_saidas_' + d.ini + '_a_' + d.fim + '.xlsx');
+}
+function idmePDFES() {
+  var d = idmeDadosES(), doc = new window.jspdf.jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' }), W = 297, y;
+  doc.setFillColor(26, 39, 68); doc.rect(0, 0, W, 22, 'F');
+  doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text('IdME ARO — Entradas e saídas', 12, 10);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.text('Período: ' + fmtBR(d.ini) + ' a ' + fmtBR(d.fim) + ' · ' + anDescreverFiltros(), 12, 16);
+  y = 30; doc.setTextColor(30, 41, 59); doc.setFontSize(10);
+  doc.text(['Estoque no início: ' + d.estoqueIni, 'Entradas: ' + d.entradas.length, 'Saídas: ' + d.saidas.length, 'Saldo: ' + (d.entradas.length - d.saidas.length), 'Estoque no fim: ' + d.estoqueFim, 'Tempo médio até a saída: ' + (d.tempoMedioSaida === null ? '—' : idmeFmt(d.tempoMedioSaida, 1) + ' dias')].join('   ·   '), 12, y);
+  y += 6;
+  var img = idmeChartImg('chart-es'); if (img) { doc.addImage(img, 'PNG', 12, y, 140, 55); y += 60; }
+  function bloco(titulo, lista) {
+    if (y > 180) { doc.addPage(); y = 14; }
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text(titulo + ' (' + lista.length + ')', 12, y); y += 5;
+    var cols = [['Nº ARO', 12], ['ROI', 42], ['Servidor', 76], ['Entrada (DER)', 160], ['Saída (PAT)', 190], ['Tempo', 220], ['Faixa', 240]];
+    doc.setFontSize(8); doc.setFillColor(241, 245, 249); doc.rect(10, y - 3.5, W - 20, 5, 'F'); cols.forEach(function (c) { doc.text(c[0], c[1], y); }); y += 5;
+    doc.setFont('helvetica', 'normal');
+    lista.forEach(function (i) {
+      if (y > 200) { doc.addPage(); y = 14; }
+      var t = idmeIdade(i), fx = idmeFaixa(t);
+      doc.text(String(i.protocolo), 12, y); doc.text(i.roi ? String(i.roi.numero_roi) : 'sem ROI', 42, y); doc.text(doc.splitTextToSize(i.servidor, 80)[0], 76, y);
+      doc.text(fmtBR(i.der), 160, y); doc.text(i.data_conclusao_pat ? fmtBR(i.data_conclusao_pat) + (i.saida_aprox ? '*' : '') : '—', 190, y);
+      var rgb = idmeHexRGB(fx.bg); doc.setFillColor(rgb[0], rgb[1], rgb[2]); doc.roundedRect(219, y - 3.2, 18, 4.4, 1.5, 1.5, 'F');
+      var fg = idmeHexRGB(fx.fg); doc.setTextColor(fg[0], fg[1], fg[2]); doc.text(t + ' d', 221, y); doc.setTextColor(30, 41, 59);
+      doc.text(fx.nome, 240, y); y += 5;
+    });
+    y += 4;
+  }
+  bloco('Saídas no período', d.saidas); bloco('Entradas no período', d.entradas);
+  doc.save('IdME_ARO_entradas_saidas_' + d.ini + '_a_' + d.fim + '.pdf');
+}
+function renderEntradas() { anAbrir('es'); }
+
+// ═══════════════════════════════════════════════════════════════
+// Relatórios e Análises — v3: tempos e prazos, curva de baixa, cruzamentos,
+// simulação da meta do IdME, reincidência e produção da equipe SEST-RD
+// Linha do tempo de cada ROI (datas reais do histórico):
+//   criação → notificação → pedido de baixa (Análise de Baixa) → baixa aprovada → conclusão no PAT
+// ═══════════════════════════════════════════════════════════════
+
+function tlLogPrimeiro(r, teste) {
+  var best = null;
+  (r.logs || []).forEach(function (l) { if (teste(String(l.acao || '')) && l.ts && (!best || l.ts < best)) best = l.ts; });
+  return best ? idmeTsToISO(best) : null;
+}
+function tlDU(a, b) { // dias úteis entre duas datas ISO (seg–sex)
+  if (!a || !b || b <= a) return 0;
+  var t = idmeISOtoUTC(a), fim = idmeISOtoUTC(b), n = 0;
+  while (t < fim) { t += 86400000; var d = new Date(t).getUTCDay(); if (d !== 0 && d !== 6) n++; }
+  return n;
+}
+function tlNum(v) { return v === null || v === undefined || v < 0 ? null : v; }
+function tlROI(r) {
+  var aro = r.aro || {};
+  var cri = r.data_criacao || null, not = aro.data_notificacao || null;
+  var ped = tlLogPrimeiro(r, function (a) { return a.indexOf('Analise de Baixa') !== -1; });
+  var bx = r.status === 'Concluido' ? idmeDataBaixaLog(r) : null;
+  var lim = aro.data_limite_original || aro.data_limite || null;
+  return {
+    roi: r, cri: cri, not: not, ped: ped, bx: bx, pat: r.data_conclusao_pat || null, lim: lim,
+    fA: tlNum(cri && not ? idmeDias(cri, not) : null),
+    fB: tlNum(not && ped ? idmeDias(not, ped) : null),
+    fC: tlNum(ped && bx ? idmeDias(ped, bx) : null),
+    fT: tlNum(cri && bx ? idmeDias(cri, bx) : null),
+    duC: ped && bx && bx >= ped ? tlDU(ped, bx) : null
+  };
+}
+function tlStats(arr) {
+  var v = arr.filter(function (x) { return x !== null && x !== undefined && x >= 0; }).sort(function (a, b) { return a - b; });
+  if (!v.length) return { n: 0, media: null, mediana: null, p90: null };
+  var soma = v.reduce(function (s, x) { return s + x; }, 0);
+  var q = function (p) { var i = (v.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i); return v[lo] + (v[hi] - v[lo]) * (i - lo); };
+  return { n: v.length, media: soma / v.length, mediana: q(0.5), p90: q(0.9) };
+}
+function tlFases(tls) {
+  return [
+    { k: 'fA', nome: 'Criação → notificação', quem: 'SEST-RD', s: tlStats(tls.map(function (t) { return t.fA; })) },
+    { k: 'fB', nome: 'Notificação → pedido de baixa', quem: 'Servidor supervisionado', s: tlStats(tls.map(function (t) { return t.fB; })) },
+    { k: 'fC', nome: 'Pedido de baixa → baixa aprovada', quem: 'Chefia SEST-RD', s: tlStats(tls.map(function (t) { return t.fC; })) },
+    { k: 'fT', nome: 'Ciclo completo (criação → baixa)', quem: 'Total', s: tlStats(tls.map(function (t) { return t.fT; })) }
+  ];
+}
+function tlPrazos(tls) {
+  var hoje = idmeHojeISO();
+  var resp = { dentro: 0, fora: 0, semResposta: 0 }, chef = { dentro: 0, fora: 0 }, sei = { prazo: 0, expirado: 0 };
+  tls.forEach(function (t) {
+    if (t.not && t.lim) {
+      if (t.ped) { if (t.ped <= t.lim) resp.dentro++; else resp.fora++; }
+      else if (t.roi.status !== 'Concluido' && hoje > t.lim) resp.semResposta++;
+    }
+    if (t.duC !== null) { if (t.duC <= 3) chef.dentro++; else chef.fora++; }
+    if (t.roi.status !== 'Concluido') { var c = anCor(t.roi); if (c === 'x') sei.prazo++; else if (c === 'xv') sei.expirado++; }
+  });
+  return { resp: resp, chef: chef, sei: sei };
+}
+function tlPct(a, b) { return b ? Math.round(a / b * 1000) / 10 : null; }
+function tlBarra(pct, cor) {
+  if (pct === null) return '<span style="color:var(--gray)">—</span>';
+  return '<div style="display:flex;align-items:center;gap:.5rem"><div style="flex:1;height:10px;border-radius:999px;background:var(--gray-lt);min-width:120px"><div style="height:10px;border-radius:999px;width:' + Math.min(100, pct) + '%;background:' + cor + '"></div></div><strong style="min-width:52px;text-align:right">' + idmeFmt(pct, 1) + '%</strong></div>';
+}
+
+// ─── aba: Tempos e prazos ───
+function anHTMLTempos(rois) {
+  var tls = rois.map(tlROI), fases = tlFases(tls), pz = tlPrazos(tls), h = '';
+  h += '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem;margin-bottom:.75rem;align-items:center"><div style="font-size:12.5px;color:var(--gray)">Datas tiradas do histórico de cada ROI · dias corridos (a fase da chefia também em dias úteis)</div><div style="display:flex;gap:.5rem"><button class="btn btn-primary btn-sm" onclick="anPDF()">⬇ PDF</button><button class="btn btn-secondary btn-sm" onclick="anExcel()">⬇ Excel (linha do tempo por ROI)</button></div></div>';
+  // fases
+  h += '<div class="card" style="margin-bottom:1rem"><strong style="color:var(--navy)">Onde está o tempo</strong><div style="overflow-x:auto;margin-top:.6rem"><table class="roi-table" style="min-width:760px"><thead><tr><th>Fase</th><th>Quem age</th><th style="text-align:right">ROIs medidas</th><th style="text-align:right">Mediana</th><th style="text-align:right">Média</th><th style="text-align:right">90% em até</th><th style="width:30%"></th></tr></thead><tbody>';
+  var maxMed = Math.max.apply(null, fases.slice(0, 3).map(function (f) { return f.s.mediana || 0; }).concat([1]));
+  fases.forEach(function (f, i) {
+    var cor = ['#3B6FD4', '#D97706', '#1A7F4B', '#1A2744'][i];
+    h += '<tr style="' + (i === 3 ? 'background:var(--gray-lt);font-weight:600' : '') + '"><td>' + f.nome + '</td><td style="color:var(--gray)">' + f.quem + '</td><td style="text-align:right">' + f.s.n + '</td>' +
+         '<td style="text-align:right;font-size:15px;font-weight:700;color:' + cor + '">' + (f.s.mediana === null ? '—' : idmeFmt(f.s.mediana) + ' d') + '</td><td style="text-align:right">' + (f.s.media === null ? '—' : idmeFmt(f.s.media, 1) + ' d') + '</td><td style="text-align:right">' + (f.s.p90 === null ? '—' : idmeFmt(f.s.p90) + ' d') + '</td>' +
+         '<td>' + (i < 3 && f.s.mediana !== null ? '<div style="height:10px;border-radius:999px;background:' + cor + ';width:' + Math.max(2, f.s.mediana / maxMed * 100) + '%"></div>' : '') + '</td></tr>';
+  });
+  h += '</tbody></table></div></div>';
+  // prazos
+  var rT = pz.resp.dentro + pz.resp.fora + pz.resp.semResposta, cT = pz.chef.dentro + pz.chef.fora, sT = pz.sei.prazo + pz.sei.expirado;
+  h += '<div class="card" style="margin-bottom:1rem"><strong style="color:var(--navy)">Cumprimento de prazos</strong><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1.25rem;margin-top:.75rem">';
+  h += '<div><div style="font-size:13px;font-weight:600;margin-bottom:.35rem">Servidor respondeu em até 10 d.u. da notificação</div>' + tlBarra(tlPct(pz.resp.dentro, rT), '#1A7F4B') + '<div style="font-size:12px;color:var(--gray);margin-top:.3rem">' + pz.resp.dentro + ' no prazo · ' + pz.resp.fora + ' respondeu atrasado · <strong style="color:var(--red)">' + pz.resp.semResposta + ' vencidas sem resposta</strong></div></div>';
+  h += '<div><div style="font-size:13px;font-weight:600;margin-bottom:.35rem">Chefia deu a baixa em até 3 d.u. do pedido</div>' + tlBarra(tlPct(pz.chef.dentro, cT), '#1A7F4B') + '<div style="font-size:12px;color:var(--gray);margin-top:.3rem">' + pz.chef.dentro + ' no prazo · ' + pz.chef.fora + ' fora do prazo</div></div>';
+  h += '<div><div style="font-size:13px;font-weight:600;margin-bottom:.35rem">Processos SEI abertos dentro do prazo</div>' + tlBarra(tlPct(pz.sei.prazo, sT), '#6D28D9') + '<div style="font-size:12px;color:var(--gray);margin-top:.3rem">' + pz.sei.prazo + ' no prazo · <strong style="color:var(--red)">' + pz.sei.expirado + ' expirados</strong></div></div>';
+  h += '</div></div>';
+  // notificação após criação
+  var buckets = [['Até 5 dias', 0, 5], ['6 a 15', 6, 15], ['16 a 30', 16, 30], ['31 a 60', 31, 60], ['Mais de 60', 61, 1e9]];
+  var cont = buckets.map(function (b) { return tls.filter(function (t) { return t.fA !== null && t.fA >= b[1] && t.fA <= b[2]; }).length; });
+  var tot = cont.reduce(function (s, x) { return s + x; }, 0);
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:1rem;margin-bottom:1rem">';
+  h += '<div class="card"><strong style="color:var(--navy)">Quanto tempo o SEST-RD leva para notificar</strong><div style="display:flex;flex-direction:column;gap:.45rem;margin-top:.75rem">';
+  buckets.forEach(function (b, i) { var p = tot ? cont[i] / tot * 100 : 0; h += '<div style="display:grid;grid-template-columns:90px 1fr 70px;gap:.5rem;align-items:center;font-size:13px"><span>' + b[0] + '</span><div style="height:12px;border-radius:999px;background:var(--gray-lt)"><div style="height:12px;border-radius:999px;background:' + ['#1A7F4B', '#65A30D', '#D97706', '#EA580C', '#B91C1C'][i] + ';width:' + p + '%"></div></div><span style="text-align:right"><strong>' + cont[i] + '</strong> · ' + idmeFmt(p, 0) + '%</span></div>'; });
+  h += '</div></div>';
+  h += '<div class="card"><strong style="color:var(--navy)">Curva de baixa por mês de criação</strong><div style="font-size:12px;color:var(--gray)">% das ROIs de cada mês já baixadas em até 30, 60, 90 e 180 dias</div><div style="position:relative;height:240px;margin-top:.5rem"><canvas id="an-t1"></canvas></div></div>';
+  h += '</div>';
+  h += anHTMLCoorte(tls);
+  h += anHTMLRespostaServidor(tls);
+  h += anHTMLCruzamentos(rois, tls);
+  return h;
+}
+function anCoortes(tls) {
+  var hoje = idmeHojeISO(), meses = [], d = new Date(); d.setDate(1);
+  for (var i = 11; i >= 0; i--) { var x = new Date(d.getFullYear(), d.getMonth() - i, 1); meses.push(x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0')); }
+  return meses.map(function (mm) {
+    var grupo = tls.filter(function (t) { return idmeMesISO(t.cri) === mm; });
+    var fimMes = new Date(Date.UTC(Number(mm.substring(0, 4)), Number(mm.substring(5, 7)), 0)).toISOString().substring(0, 10);
+    var linha = { mes: mm, n: grupo.length };
+    [30, 60, 90, 180].forEach(function (lim) {
+      if (idmeDias(fimMes, hoje) < lim || !grupo.length) { linha['d' + lim] = null; return; }
+      linha['d' + lim] = grupo.filter(function (t) { return t.fT !== null && t.fT <= lim; }).length / grupo.length * 100;
+    });
+    return linha;
+  });
+}
+function anHTMLCoorte(tls) {
+  var co = anCoortes(tls), h = '<div class="card" style="margin-bottom:1rem;padding:0;overflow-x:auto"><div style="padding:1rem 1.25rem"><strong style="color:var(--navy)">Baixadas em até X dias, por mês de criação</strong> <span style="font-size:12px;color:var(--gray)">— quanto mais verde, mais rápido</span></div>';
+  h += '<table class="roi-table" style="min-width:640px"><thead><tr><th>Mês de criação</th><th style="text-align:right">ROIs</th><th style="text-align:center">30 dias</th><th style="text-align:center">60 dias</th><th style="text-align:center">90 dias</th><th style="text-align:center">180 dias</th></tr></thead><tbody>';
+  co.forEach(function (c) {
+    h += '<tr><td>' + idmeMesLabel(c.mes) + '</td><td style="text-align:right">' + c.n + '</td>';
+    [30, 60, 90, 180].forEach(function (lim) {
+      var v = c['d' + lim];
+      if (v === null) { h += '<td style="text-align:center;color:var(--gray)">' + (c.n ? 'aguardando' : '—') + '</td>'; return; }
+      var a = 0.12 + v / 100 * 0.75;
+      h += '<td style="text-align:center"><span style="display:inline-block;min-width:58px;padding:.2rem .4rem;border-radius:6px;background:rgba(26,127,75,' + a.toFixed(2) + ');color:' + (v > 55 ? '#fff' : '#14532D') + ';font-weight:600">' + idmeFmt(v, 0) + '%</span></td>';
+    });
+    h += '</tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+function anHTMLRespostaServidor(tls) {
+  var m = {};
+  tls.forEach(function (t) {
+    var s = idmeServNome(t.roi), x = m[s] || (m[s] = { s: s, b: [], t: [], pend: 0, venc: 0 });
+    if (t.fB !== null) x.b.push(t.fB);
+    if (t.fT !== null) x.t.push(t.fT);
+    if (t.roi.status !== 'Concluido' && !t.ped && t.lim && idmeHojeISO() > t.lim) x.venc++;
+  });
+  var lst = Object.keys(m).map(function (k) { var x = m[k]; x.sb = tlStats(x.b); x.st = tlStats(x.t); return x; })
+    .filter(function (x) { return x.sb.n >= 2 || x.venc; })
+    .sort(function (a, b) { return (b.sb.mediana || 0) - (a.sb.mediana || 0) || b.venc - a.venc; });
+  var h = '<div class="card" style="margin-bottom:1rem;padding:0;overflow-x:auto"><div style="padding:1rem 1.25rem"><strong style="color:var(--navy)">Tempo de resposta por servidor</strong> <span style="font-size:12px;color:var(--gray)">— mediana da notificação ao pedido de baixa (servidores com 2+ respostas ou com notificação vencida)</span></div>';
+  h += '<table class="roi-table" style="min-width:720px"><thead><tr><th>#</th><th>Servidor</th><th style="text-align:right">Respostas</th><th style="text-align:right">Mediana de resposta</th><th style="text-align:right">Pior resposta</th><th style="text-align:right">Ciclo completo (mediana)</th><th style="text-align:right">Vencidas sem resposta</th></tr></thead><tbody>';
+  lst.slice(0, 30).forEach(function (x, i) {
+    var pior = x.b.length ? Math.max.apply(null, x.b) : null;
+    h += '<tr onclick="anAbrir(\'lista\',{servidor:' + idmeEsc(JSON.stringify(x.s)) + '})"><td style="color:var(--gray)">' + (i + 1) + '</td><td style="font-weight:600;color:var(--navy)">' + idmeEsc(x.s) + '</td><td style="text-align:right">' + x.sb.n + '</td>' +
+         '<td style="text-align:right">' + (x.sb.mediana === null ? '—' : idmePill(Math.round(x.sb.mediana))) + '</td><td style="text-align:right">' + (pior === null ? '—' : pior + ' d') + '</td><td style="text-align:right">' + (x.st.mediana === null ? '—' : idmeFmt(x.st.mediana) + ' d') + '</td>' +
+         '<td style="text-align:right;' + (x.venc ? 'color:var(--red);font-weight:700' : '') + '">' + x.venc + '</td></tr>';
+  });
+  if (!lst.length) h += '<tr><td colspan="7" style="text-align:center;color:var(--gray);padding:1.5rem">Sem dados suficientes.</td></tr>';
+  return h + '</tbody></table></div>';
+}
+function anHTMLCruzamentos(rois, tls) {
+  var pareceres = anDistintosDe(rois, function (r) { return r.parecer; }).map(function (p) { return p.v; });
+  var tipos = anDistintosDe(rois, function (r) { return r.tipo_revisao; }).map(function (p) { return p.v; });
+  var h = '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(460px,1fr));gap:1rem;margin-bottom:1rem">';
+  h += '<div class="card" style="padding:0;overflow-x:auto"><div style="padding:1rem 1.25rem"><strong style="color:var(--navy)">Parecer × tipo de revisão</strong></div><table class="roi-table"><thead><tr><th>Parecer</th>';
+  tipos.forEach(function (t) { h += '<th style="text-align:right">' + idmeEsc(t) + '</th>'; });
+  h += '<th style="text-align:right">Total</th></tr></thead><tbody>';
+  pareceres.forEach(function (p) {
+    var tot = 0;
+    h += '<tr' + (p === PARECER_NRC ? ' style="background:var(--roxo-lt)"' : '') + '><td style="font-size:12.5px">' + idmeEsc(parecerLabel(p)) + '</td>';
+    tipos.forEach(function (t) { var n = rois.filter(function (r) { return r.parecer === p && r.tipo_revisao === t; }).length; tot += n; h += '<td style="text-align:right">' + (n || '·') + '</td>'; });
+    h += '<td style="text-align:right;font-weight:700">' + tot + '</td></tr>';
+  });
+  h += '</tbody></table></div>';
+  h += '<div class="card" style="padding:0;overflow-x:auto"><div style="padding:1rem 1.25rem"><strong style="color:var(--navy)">Parecer × tempo</strong></div><table class="roi-table"><thead><tr><th>Parecer</th><th style="text-align:right">ROIs</th><th style="text-align:right">Resposta (mediana)</th><th style="text-align:right">Ciclo (mediana)</th><th style="text-align:right">Idade pendentes</th></tr></thead><tbody>';
+  pareceres.forEach(function (p) {
+    var g = tls.filter(function (t) { return t.roi.parecer === p; });
+    var b = tlStats(g.map(function (t) { return t.fB; })), c = tlStats(g.map(function (t) { return t.fT; }));
+    var pend = g.filter(function (t) { return t.roi.status !== 'Concluido' && t.cri; });
+    var idade = pend.length ? pend.reduce(function (s, t) { return s + idmeDias(t.cri, idmeHojeISO()); }, 0) / pend.length : null;
+    h += '<tr' + (p === PARECER_NRC ? ' style="background:var(--roxo-lt)"' : '') + '><td style="font-size:12.5px">' + idmeEsc(parecerLabel(p)) + '</td><td style="text-align:right">' + g.length + '</td><td style="text-align:right">' + (b.mediana === null ? '—' : idmeFmt(b.mediana) + ' d') + '</td><td style="text-align:right">' + (c.mediana === null ? '—' : idmeFmt(c.mediana) + ' d') + '</td><td style="text-align:right">' + (idade === null ? '—' : idmePill(Math.round(idade))) + '</td></tr>';
+  });
+  return h + '</tbody></table></div></div>';
+}
+function anGraficosTempos(rois) {
+  if (!window.Chart) return;
+  destroyChart('an-t1');
+  var co = anCoortes(rois.map(tlROI)), cv = document.getElementById('an-t1');
+  if (!cv) return;
+  var cores = { 30: '#BBF7D0', 60: '#4ADE80', 90: '#16A34A', 180: '#14532D' };
+  _charts['an-t1'] = new Chart(cv, { type: 'line', data: { labels: co.map(function (c) { return idmeMesLabel(c.mes); }), datasets: [30, 60, 90, 180].map(function (l) {
+    return { label: 'até ' + l + ' dias', data: co.map(function (c) { return c['d' + l] === null ? null : Math.round(c['d' + l]); }), borderColor: cores[l], backgroundColor: cores[l], tension: .25, spanGaps: false, pointRadius: 3 };
+  }) }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { min: 0, max: 100, ticks: { callback: function (v) { return v + '%'; } } } } } });
+}
+
+// ─── aba: Meta do IdME (simulação) ───
+var ANMETA = { alvo: '', meta: null };
+function anMetaPadrao() {
+  var d = new Date(), fim = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+  return fim.getFullYear() + '-' + String(fim.getMonth() + 1).padStart(2, '0') + '-' + String(fim.getDate()).padStart(2, '0');
+}
+function anSimular(alvo, meta) {
+  var univ = idmePendentes();
+  var lst = univ.map(function (x) { return { rec: x, idade: idmeDias(x.der, alvo) }; }).filter(function (x) { return x.idade !== null && x.idade >= 0; })
+    .sort(function (a, b) { return b.idade - a.idade; });
+  var n = lst.length, soma = lst.reduce(function (s, x) { return s + x.idade; }, 0);
+  var semSaida = n ? soma / n : null, k = 0, s = soma;
+  if (meta !== null) while (n - k > 0 && s / (n - k) > meta) { s -= lst[k].idade; k++; }
+  var degraus = [5, 10, 20, 30, 50].filter(function (q) { return q < n; }).map(function (q) {
+    var ss = soma; for (var i = 0; i < q; i++) ss -= lst[i].idade; return { q: q, media: ss / (n - q) };
+  });
+  return { lst: lst, n: n, soma: soma, semSaida: semSaida, k: k, mediaFinal: n - k ? s / (n - k) : null, degraus: degraus, hoje: idmeCalcular(univ).media };
+}
+function anHTMLMeta() {
+  var hoje = idmeHojeISO();
+  if (!ANMETA.alvo || ANMETA.alvo < hoje) ANMETA.alvo = anMetaPadrao();
+  var metaMes = idmeMetaDoMes(idmeMesISO(ANMETA.alvo));
+  var meta = ANMETA.meta !== null ? ANMETA.meta : metaMes;
+  var sim = anSimular(ANMETA.alvo, meta), du = tlDU(hoje, ANMETA.alvo);
+  var h = '<div class="card" style="margin-bottom:1rem;display:flex;flex-wrap:wrap;gap:.75rem;align-items:flex-end">';
+  h += '<label style="' + IDME_LBL + '">Data alvo<input type="date" value="' + ANMETA.alvo + '" min="' + hoje + '" onchange="ANMETA.alvo=this.value;renderAnalises()" style="' + IDME_INP + '"></label>';
+  h += '<label style="' + IDME_LBL + '">Meta (dias)<input type="number" min="1" value="' + (meta === null ? '' : meta) + '" onchange="ANMETA.meta=this.value===\'\'?null:Number(this.value);renderAnalises()" style="' + IDME_INP + ';width:110px"></label>';
+  h += '<div style="font-size:12.5px;color:var(--gray);flex:1 1 300px">Simulação sobre o estoque atual do IdME (todas as AROs pendentes, sem os filtros de servidor/parecer). Não considera novas entradas, que costumam baixar a média.</div></div>';
+  var ok = meta !== null && sim.semSaida !== null && sim.semSaida <= meta;
+  h += '<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">';
+  h += kpi('IdME hoje', idmeFmt(sim.hoje, 1) + ' d', sim.n + ' AROs no estoque', '');
+  h += kpi('Em ' + fmtBR(ANMETA.alvo) + ' sem nenhuma baixa', idmeFmt(sim.semSaida, 1) + ' d', 'as AROs envelhecem ' + idmeDias(hoje, ANMETA.alvo) + ' dias', ok ? 'bgreen' : 'bred');
+  h += '<div class="kpi ' + (ok ? 'bgreen' : 'bamber') + '" style="border-top:4px solid ' + (ok ? 'var(--green)' : 'var(--amber)') + '"><div class="kpi-lbl">Baixas necessárias até ' + fmtBR(ANMETA.alvo) + '</div><div class="kpi-val">' + (meta === null ? '—' : ok ? '0' : sim.k) + '</div><div class="kpi-sub">' + (meta === null ? 'informe a meta' : ok ? 'meta mantida mesmo sem baixas' : 'das mais antigas → IdME ' + idmeFmt(sim.mediaFinal, 1) + ' d') + '</div></div>';
+  h += kpi('Ritmo necessário', meta === null || ok || !du ? '—' : idmeFmt(sim.k / du, 1) + ' por dia útil', du + ' dias úteis até a data alvo', '');
+  h += '</div>';
+  h += '<div class="card" style="margin-bottom:1rem"><strong style="color:var(--navy)">Efeito de baixar as mais antigas</strong><div style="display:flex;flex-wrap:wrap;gap:.6rem;margin-top:.6rem">';
+  sim.degraus.forEach(function (d) {
+    var c = idmeCorResultado(Math.round(d.media), meta);
+    h += '<div style="border:1px solid var(--gray-bd);border-radius:var(--radius);padding:.6rem .9rem;min-width:130px"><div style="font-size:12px;color:var(--gray)">Baixando ' + d.q + '</div><div style="font-size:20px;font-weight:700;color:' + c.fg + '">' + idmeFmt(d.media, 1) + ' d</div></div>';
+  });
+  h += '</div></div>';
+  var lista = sim.lst.slice(0, Math.max(sim.k, 15));
+  h += '<div class="card" style="padding:0;overflow-x:auto"><div style="padding:1rem 1.25rem;display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem"><strong style="color:var(--navy)">' + (sim.k && !ok ? 'As ' + sim.k + ' AROs que mais pesam na média' : 'AROs que mais pesam na média') + '</strong><span style="font-size:12.5px;color:var(--gray)">idade na data alvo · em ordem de impacto</span></div>';
+  h += '<table class="roi-table" style="min-width:860px"><thead><tr><th>#</th><th>Nº ARO</th><th>ROI</th><th>Servidor</th><th>Etapa</th><th>DER</th><th>Idade em ' + fmtBR(ANMETA.alvo) + '</th><th>Média se baixar até aqui</th></tr></thead><tbody>';
+  var acum = sim.soma;
+  lista.forEach(function (x, i) {
+    acum -= x.idade;
+    var media = sim.n - i - 1 > 0 ? acum / (sim.n - i - 1) : null, r = x.rec.roi;
+    h += '<tr' + (r ? ' data-action="detail" data-id="' + idmeEsc(r.id) + '"' : '') + (i < sim.k && !ok ? ' style="background:#FFFBEB"' : '') + '><td style="color:var(--gray)">' + (i + 1) + '</td><td><span class="roi-id">' + idmeEsc(x.rec.protocolo) + '</span></td><td>' + (r ? idmeEsc(r.numero_roi) : '<span style="color:var(--amber)">sem ROI</span>') + '</td>' +
+         '<td style="font-size:13px">' + idmeEsc(x.rec.servidor) + '</td><td style="font-size:12.5px">' + (r && r.aro ? idmeEsc(r.aro.etapa || '') : '') + '</td><td>' + fmtBR(x.rec.der) + '</td><td>' + idmePill(x.idade) + '</td><td style="font-weight:600">' + (media === null ? '—' : idmeFmt(media, 1) + ' d') + '</td></tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+
+// ─── aba: Reincidência ───
+function anReincidencia(rois) {
+  var ros = (typeof roState !== 'undefined' && roState.ros) ? roState.ros : [];
+  var roPorROI = {};
+  ros.forEach(function (o) { var k = String(o.numero_roi || '').trim(); if (k) roPorROI[k] = (roPorROI[k] || 0) + 1; });
+  var m = {};
+  rois.forEach(function (r) {
+    var s = idmeServNome(r), x = m[s] || (m[s] = { s: s, total: 0, negadas: 0, exig: 0, suporte: 0, sei: 0, ro: 0, roisComOcorr: 0 });
+    x.total++;
+    var neg = 0, ex = 0, sp = 0;
+    (r.logs || []).forEach(function (l) {
+      var a = String(l.acao || '');
+      if (a.indexOf('Baixa negada') === 0) neg++;
+      else if (a.indexOf('Processo em Exigencia iniciado') === 0) ex++;
+      else if (a.indexOf('Suporte Tecnico solicitado') === 0) sp++;
+    });
+    var temSei = r.sei && r.sei.numero ? 1 : 0, nRo = roPorROI[String(r.numero_roi || '').trim()] || 0;
+    x.negadas += neg; x.exig += ex; x.suporte += sp; x.sei += temSei; x.ro += nRo;
+    if (neg || temSei || nRo) x.roisComOcorr++;
+  });
+  return Object.keys(m).map(function (k) { var x = m[k]; x.pontos = x.negadas * 2 + x.sei * 3 + x.ro * 3 + x.exig + x.suporte; x.reincidente = x.roisComOcorr >= 2; return x; })
+    .filter(function (x) { return x.pontos > 0; })
+    .sort(function (a, b) { return b.pontos - a.pontos || b.total - a.total; });
+}
+function anHTMLReinc(rois) {
+  var lst = anReincidencia(rois), reinc = lst.filter(function (x) { return x.reincidente; }).length, h = '';
+  h += '<div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">';
+  var soma = function (k) { return lst.reduce(function (s, x) { return s + x[k]; }, 0); };
+  h += kpi('Servidores reincidentes', reinc, '2+ ROIs com baixa negada, SEI ou RO', reinc ? 'bred' : '');
+  h += kpi('Baixas negadas', soma('negadas'), 'renotificações', 'bamber');
+  h += kpi('Processos SEI', soma('sei'), 'resistência injustificada', 'broxo');
+  h += kpi('Revisões de ofício', soma('ro'), 'ROs ligadas às ROIs', '');
+  h += kpi('Exigências / suporte', soma('exig') + ' / ' + soma('suporte'), 'abertas pelos servidores', '');
+  h += '</div>';
+  h += '<div class="card" style="padding:0;overflow-x:auto"><div style="padding:1rem 1.25rem"><strong style="color:var(--navy)">Ocorrências por servidor</strong> <span style="font-size:12px;color:var(--gray)">— pontuação: SEI e RO = 3, baixa negada = 2, exigência e suporte = 1</span></div>';
+  h += '<table class="roi-table" style="min-width:900px"><thead><tr><th>#</th><th>Servidor</th><th style="text-align:right">ROIs</th><th style="text-align:right">Baixas negadas</th><th style="text-align:right">SEI</th><th style="text-align:right">RO</th><th style="text-align:right">Exigências</th><th style="text-align:right">Suporte</th><th style="text-align:right">Pontos</th><th></th></tr></thead><tbody>';
+  if (!lst.length) h += '<tr><td colspan="10" style="text-align:center;color:var(--gray);padding:1.5rem">Nenhuma ocorrência.</td></tr>';
+  lst.forEach(function (x, i) {
+    h += '<tr onclick="anAbrir(\'lista\',{servidor:' + idmeEsc(JSON.stringify(x.s)) + '})"><td style="color:var(--gray)">' + (i + 1) + 'º</td><td style="font-weight:600;color:var(--navy)">' + idmeEsc(x.s) + '</td><td style="text-align:right">' + x.total + '</td>' +
+         '<td style="text-align:right">' + x.negadas + '</td><td style="text-align:right;' + (x.sei ? 'color:var(--roxo);font-weight:700' : '') + '">' + x.sei + '</td><td style="text-align:right;' + (x.ro ? 'font-weight:700' : '') + '">' + x.ro + '</td><td style="text-align:right">' + x.exig + '</td><td style="text-align:right">' + x.suporte + '</td>' +
+         '<td style="text-align:right;font-weight:700">' + x.pontos + '</td><td>' + (x.reincidente ? '<span class="badge br">Reincidente</span>' : '') + '</td></tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+
+// ─── aba: Equipe SEST-RD ───
+var AN_ACOES = [
+  ['criadas', 'ROIs cadastradas', function (a) { return a.indexOf('ROI criada') === 0; }],
+  ['notif', 'Notificações', function (a) { return a.indexOf('Notificacao anexada') === 0 || a.indexOf('PDF de notificacao') === 0 || a.indexOf('Email de notificacao') === 0; }],
+  ['baixas', 'Baixas aprovadas', function (a) { return a.indexOf('Baixa aprovada') === 0; }],
+  ['negadas', 'Baixas negadas', function (a) { return a.indexOf('Baixa negada') === 0; }],
+  ['sei', 'SEI registrados', function (a) { return a.indexOf('SEI numero registrado') === 0; }],
+  ['exig', 'Exigências tratadas', function (a) { return a.indexOf('Exigencia') === 0 || a.indexOf('Processo em Exigencia') === 0; }],
+  ['suporte', 'Suporte respondido', function (a) { return a.indexOf('Chefia registrou resposta ao Suporte') === 0; }],
+  ['coment', 'Comentários', function (a) { return a.indexOf('Comentario adicionado') === 0; }]
+];
+function anEquipe(rois) {
+  var f = AN.f, m = {}, meses = {};
+  rois.forEach(function (r) {
+    (r.logs || []).forEach(function (l) {
+      var dia = idmeTsToISO(l.ts); if (!dia) return;
+      if (f.ini && dia < f.ini) return; if (f.fim && dia > f.fim) return;
+      var u = l.user || '—', a = String(l.acao || '');
+      var x = m[u] || (m[u] = { u: u, total: 0 }); x.total++;
+      AN_ACOES.forEach(function (ac) { if (ac[2](a)) { x[ac[0]] = (x[ac[0]] || 0) + 1; if (ac[0] === 'baixas' || ac[0] === 'notif') { var k = idmeMesISO(dia) + '|' + ac[0]; meses[k] = (meses[k] || 0) + 1; } } });
+    });
+  });
+  return { pessoas: Object.keys(m).map(function (k) { return m[k]; }).sort(function (a, b) { return b.total - a.total; }), meses: meses };
+}
+function anHTMLEquipe(rois) {
+  var eq = anEquipe(rois), h = '<div style="font-size:12.5px;color:var(--gray);margin-bottom:.75rem">Ações registradas no histórico das ROIs, por usuário do app' + (AN.f.ini || AN.f.fim ? ' (período aplicado à data da ação)' : '') + '.</div>';
+  h += '<div class="card" style="padding:0;overflow-x:auto;margin-bottom:1rem"><table class="roi-table" style="min-width:980px"><thead><tr><th>Usuário</th>';
+  AN_ACOES.forEach(function (a) { h += '<th style="text-align:right;white-space:normal">' + a[1] + '</th>'; });
+  h += '<th style="text-align:right">Total de ações</th></tr></thead><tbody>';
+  eq.pessoas.forEach(function (p) {
+    h += '<tr><td style="font-weight:600;color:var(--navy)">' + idmeEsc(p.u) + '</td>';
+    AN_ACOES.forEach(function (a) { h += '<td style="text-align:right">' + (p[a[0]] || 0) + '</td>'; });
+    h += '<td style="text-align:right;font-weight:700">' + p.total + '</td></tr>';
+  });
+  if (!eq.pessoas.length) h += '<tr><td colspan="' + (AN_ACOES.length + 2) + '" style="text-align:center;color:var(--gray);padding:1.5rem">Sem ações no período.</td></tr>';
+  h += '</tbody></table></div>';
+  h += '<div class="card"><strong style="color:var(--navy)">Notificações e baixas por mês (12 meses)</strong><div style="position:relative;height:260px;margin-top:.5rem"><canvas id="an-e1"></canvas></div></div>';
+  return h;
+}
+function anGraficosEquipe(rois) {
+  if (!window.Chart) return;
+  destroyChart('an-e1');
+  var eq = anEquipe(rois), meses = [], d = new Date(); d.setDate(1);
+  for (var i = 11; i >= 0; i--) { var x = new Date(d.getFullYear(), d.getMonth() - i, 1); meses.push(x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0')); }
+  var cv = document.getElementById('an-e1'); if (!cv) return;
+  _charts['an-e1'] = new Chart(cv, { type: 'bar', data: { labels: meses.map(idmeMesLabel), datasets: [
+    { label: 'Notificações', data: meses.map(function (m) { return eq.meses[m + '|notif'] || 0; }), backgroundColor: '#3B6FD4', borderRadius: 4 },
+    { label: 'Baixas aprovadas', data: meses.map(function (m) { return eq.meses[m + '|baixas'] || 0; }), backgroundColor: '#1A7F4B', borderRadius: 4 }
+  ] }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } } });
+}
+
+// ─── exportação extra ───
+function anLinhaTempo(t) {
+  return { 'ROI': t.roi.numero_roi, 'Nº ARO': t.roi.numero_aro || '', 'Servidor': idmeServNome(t.roi), 'Parecer': parecerLabel(t.roi.parecer), 'Status': t.roi.status || '',
+    'Criação (DER)': fmtBR(t.cri), 'Notificação': t.not ? fmtBR(t.not) : '', 'Prazo da ARO': t.lim ? fmtBR(t.lim) : '', 'Pedido de baixa': t.ped ? fmtBR(t.ped) : '',
+    'Baixa aprovada': t.bx ? fmtBR(t.bx) : '', 'Conclusão PAT': t.pat ? fmtBR(t.pat) : '',
+    'Criação→notificação (d)': t.fA === null ? '' : t.fA, 'Notificação→pedido (d)': t.fB === null ? '' : t.fB, 'Pedido→baixa (d)': t.fC === null ? '' : t.fC,
+    'Pedido→baixa (d.u.)': t.duC === null ? '' : t.duC, 'Ciclo total (d)': t.fT === null ? '' : t.fT,
+    'Respondeu no prazo': t.ped && t.lim ? (t.ped <= t.lim ? 'Sim' : 'Não') : '' };
+}
+function anExcelExtras(wb, rois) {
+  var tls = rois.map(tlROI);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(tls.map(anLinhaTempo)), 'Linha do tempo');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(tlFases(tls).map(function (f) { return { 'Fase': f.nome, 'Quem age': f.quem, 'ROIs medidas': f.s.n, 'Mediana (d)': f.s.mediana === null ? '' : Math.round(f.s.mediana), 'Média (d)': f.s.media === null ? '' : Math.round(f.s.media * 10) / 10, '90% em até (d)': f.s.p90 === null ? '' : Math.round(f.s.p90) }; })), 'Tempos por fase');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(anCoortes(tls).map(function (c) { return { 'Mês de criação': idmeMesLabel(c.mes), 'ROIs': c.n, 'Baixadas em 30d (%)': c.d30 === null ? '' : Math.round(c.d30), 'em 60d (%)': c.d60 === null ? '' : Math.round(c.d60), 'em 90d (%)': c.d90 === null ? '' : Math.round(c.d90), 'em 180d (%)': c.d180 === null ? '' : Math.round(c.d180) }; })), 'Curva de baixa');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(anReincidencia(rois).map(function (x) { return { 'Servidor': x.s, 'ROIs': x.total, 'Baixas negadas': x.negadas, 'SEI': x.sei, 'RO': x.ro, 'Exigências': x.exig, 'Suporte': x.suporte, 'Pontos': x.pontos, 'Reincidente': x.reincidente ? 'Sim' : '' }; })), 'Reincidência');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(anEquipe(rois).pessoas.map(function (p) { var o = { 'Usuário': p.u }; AN_ACOES.forEach(function (a) { o[a[1]] = p[a[0]] || 0; }); o['Total'] = p.total; return o; })), 'Equipe SEST-RD');
+  var alvo = ANMETA.alvo && ANMETA.alvo >= idmeHojeISO() ? ANMETA.alvo : anMetaPadrao(), meta = ANMETA.meta !== null ? ANMETA.meta : idmeMetaDoMes(idmeMesISO(alvo)), sim = anSimular(alvo, meta);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sim.lst.slice(0, Math.max(sim.k, 30)).map(function (x, i) { return { 'Ordem': i + 1, 'Nº ARO': x.rec.protocolo, 'ROI': x.rec.roi ? x.rec.roi.numero_roi : '(sem ROI)', 'Servidor': x.rec.servidor, 'DER': fmtBR(x.rec.der), 'Idade na data alvo (d)': x.idade, 'Necessária p/ meta': i < sim.k ? 'Sim' : '' }; })), 'Meta IdME');
+}
+function anPDFExtras(doc, rois, cab) {
+  var tls = rois.map(tlROI), fases = tlFases(tls), pz = tlPrazos(tls), y = cab('Tempos e prazos'), W = 297;
+  doc.setFontSize(10); doc.setFont('helvetica', 'bold'); doc.text('Onde está o tempo', 12, y); y += 6;
+  var cols = [['Fase', 12], ['Quem age', 92], ['ROIs', 150], ['Mediana', 175], ['Média', 200], ['90% em até', 225]];
+  doc.setFontSize(8.5); doc.setFillColor(241, 245, 249); doc.rect(10, y - 4, W - 20, 6, 'F'); cols.forEach(function (c) { doc.text(c[0], c[1], y); }); y += 6;
+  doc.setFont('helvetica', 'normal');
+  fases.forEach(function (f) { var v = [f.nome.replace(/→/g, '->'), f.quem, String(f.s.n), f.s.mediana === null ? '—' : Math.round(f.s.mediana) + ' d', f.s.media === null ? '—' : idmeFmt(f.s.media, 1) + ' d', f.s.p90 === null ? '—' : Math.round(f.s.p90) + ' d']; cols.forEach(function (c, i) { doc.text(v[i], c[1], y); }); y += 5.5; });
+  y += 5; doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text('Cumprimento de prazos', 12, y); y += 6; doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+  var rT = pz.resp.dentro + pz.resp.fora + pz.resp.semResposta, cT = pz.chef.dentro + pz.chef.fora, sT = pz.sei.prazo + pz.sei.expirado;
+  [['Servidor respondeu em até 10 d.u.', tlPct(pz.resp.dentro, rT), pz.resp.dentro + ' no prazo · ' + pz.resp.fora + ' atrasadas · ' + pz.resp.semResposta + ' vencidas sem resposta'],
+   ['Chefia deu a baixa em até 3 d.u.', tlPct(pz.chef.dentro, cT), pz.chef.dentro + ' no prazo · ' + pz.chef.fora + ' fora'],
+   ['SEI dentro do prazo', tlPct(pz.sei.prazo, sT), pz.sei.prazo + ' no prazo · ' + pz.sei.expirado + ' expirados']].forEach(function (l) {
+    doc.text(l[0], 12, y); doc.setFillColor(241, 245, 249); doc.roundedRect(80, y - 3.2, 80, 4, 2, 2, 'F');
+    if (l[1] !== null) { doc.setFillColor(26, 127, 75); doc.roundedRect(80, y - 3.2, Math.max(2, 80 * l[1] / 100), 4, 2, 2, 'F'); }
+    doc.setFont('helvetica', 'bold'); doc.text(l[1] === null ? '—' : idmeFmt(l[1], 1) + '%', 164, y); doc.setFont('helvetica', 'normal'); doc.text(l[2], 182, y); y += 7;
+  });
+  y += 3; doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text('Baixadas em até X dias, por mês de criação', 12, y); y += 6;
+  var c2 = [['Mês', 12], ['ROIs', 40], ['30 dias', 60], ['60 dias', 85], ['90 dias', 110], ['180 dias', 135]];
+  doc.setFontSize(8.5); doc.setFillColor(241, 245, 249); doc.rect(10, y - 4, 145, 6, 'F'); c2.forEach(function (c) { doc.text(c[0], c[1], y); }); y += 6; doc.setFont('helvetica', 'normal');
+  anCoortes(tls).forEach(function (c) { var v = [idmeMesLabel(c.mes), String(c.n)].concat([30, 60, 90, 180].map(function (l) { return c['d' + l] === null ? '—' : Math.round(c['d' + l]) + '%'; })); c2.forEach(function (cc, i) { doc.text(v[i], cc[1], y); }); y += 5; });
+  var img = idmeChartImg('an-t1'); if (img) doc.addImage(img, 'PNG', 165, 108, 120, 62);
+  // meta
+  doc.addPage(); y = cab('Meta do IdME — simulação');
+  var alvo = ANMETA.alvo && ANMETA.alvo >= idmeHojeISO() ? ANMETA.alvo : anMetaPadrao(), meta = ANMETA.meta !== null ? ANMETA.meta : idmeMetaDoMes(idmeMesISO(alvo)), sim = anSimular(alvo, meta);
+  var ok = meta !== null && sim.semSaida !== null && sim.semSaida <= meta;
+  doc.setFontSize(10);
+  ['IdME hoje: ' + idmeFmt(sim.hoje, 1) + ' dias (' + sim.n + ' AROs)', 'Meta: ' + (meta === null ? '—' : meta + ' dias') + ' · data alvo ' + fmtBR(alvo),
+   'Sem nenhuma baixa até a data alvo: ' + idmeFmt(sim.semSaida, 1) + ' dias',
+   ok ? 'A meta se mantém mesmo sem baixas.' : 'Baixas necessárias (das mais antigas): ' + sim.k + ' → IdME ' + idmeFmt(sim.mediaFinal, 1) + ' dias'].forEach(function (t) { doc.text(t, 12, y); y += 6; });
+  y += 2; doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
+  var c3 = [['#', 12], ['Nº ARO', 20], ['ROI', 55], ['Servidor', 90], ['DER', 175], ['Idade na data alvo', 200], ['Média se baixar até aqui', 240]];
+  doc.setFillColor(241, 245, 249); doc.rect(10, y - 4, W - 20, 6, 'F'); c3.forEach(function (c) { doc.text(c[0], c[1], y); }); y += 6; doc.setFont('helvetica', 'normal');
+  var acum = sim.soma;
+  sim.lst.slice(0, Math.max(sim.k, 15)).forEach(function (x, i) {
+    if (y > 196) { doc.addPage(); y = cab('Meta do IdME (cont.)'); }
+    acum -= x.idade; var media = sim.n - i - 1 > 0 ? acum / (sim.n - i - 1) : null;
+    var v = [String(i + 1), String(x.rec.protocolo), x.rec.roi ? String(x.rec.roi.numero_roi) : 'sem ROI', doc.splitTextToSize(x.rec.servidor, 80)[0], fmtBR(x.rec.der), x.idade + ' d', media === null ? '—' : idmeFmt(media, 1) + ' d'];
+    c3.forEach(function (c, k) { doc.text(v[k], c[1], y); }); y += 5;
+  });
+}
+
 </script>
 </body>
 </html>
