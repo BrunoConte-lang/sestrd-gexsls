@@ -1,0 +1,77 @@
+# SESTRD — testa e publica no GitHub Pages
+#   raiz  → app atual (index.html), como hoje
+#   /v2   → versão nova (React/Vite, visual gov.br), gerada a partir do mesmo index.html
+# Em pull request só roda os testes (serve de verificação obrigatória na proteção do main).
+name: Testar e publicar
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  testar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+
+      - name: Instalar dependências
+        working-directory: v2
+        run: npm ci
+
+      - name: Extrair o app atual para o /v2
+        working-directory: v2
+        run: npm run legado
+
+      - name: Conferir sintaxe do app atual (cada bloco <script>)
+        working-directory: v2
+        run: for f in public/legado/sestrd-*.js; do node --check "$f"; done
+
+      - name: Testes
+        working-directory: v2
+        run: npm test
+
+      - name: Build do /v2
+        working-directory: v2
+        run: npx vite build
+
+      - name: Montar o site (raiz + /v2)
+        run: |
+          mkdir _site
+          tar --exclude='./.git' --exclude='./.github' --exclude='./v2' --exclude='./_site' \
+              --exclude='*.ps1' --exclude='*.sql' -cf - . | tar -xf - -C _site
+          cp -r v2/dist _site/v2
+          ls -la _site _site/v2
+
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: _site
+
+  publicar:
+    if: github.event_name != 'pull_request'
+    needs: testar
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
